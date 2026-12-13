@@ -278,6 +278,8 @@ export interface CatalogGroupOption {
   name: string;
   lessonCount: number;
   courseCount: number;
+  requiredCourseCount?: number;
+  requiredAndLimitedCourseCount?: number;
 }
 
 export interface CatalogLesson {
@@ -399,4 +401,59 @@ export interface RawSyncPlan extends SyncPlanInput {
 export interface SyncPlanTarget {
   id: string;
   termId: string;
+}
+
+export interface TrialSnapshotEntry {
+  code: string;
+  courseName: string;
+  pickedJxbId: string | null;
+  teacher: string;
+  scheduleText: string;
+  backupJxbIds: string[];
+}
+
+export interface TrialSnapshot {
+  watchlistId: string;
+  termId: string;
+  savedAt: string;
+  entries: TrialSnapshotEntry[];
+}
+
+export type LotteryAuditStatus = "unreviewed" | "matched" | "switched" | "dropped";
+
+export interface LotteryAuditState {
+  watchlistId: string;
+  termId: string;
+  updatedAt: string;
+  items: Record<string, { status: LotteryAuditStatus; actualJxbId?: string | null; note?: string }>;
+  extraCodes: string[];
+}
+
+export interface RushPlanState {
+  watchlistId: string;
+  termId: string;
+  courseOrder: string[];
+  classRanks: Record<string, string[]>;
+  lockedCodes: string[];
+  doneCodes: string[];
+  excludedCodes?: string[];
+  updatedAt: string;
+}
+
+export interface LotteryAuditOptions {
+  addDroppedToRush?: boolean;
+}
+
+export interface LotteryAuditResult {
+  detail: WatchlistDetail;
+  switchedCount: number;
+  addedExtraCount: number;
+  addedToRushCount: number;
+}
+
+export interface CourseReviewsPage {
+  items: ReviewItem[];
+  page: number;
+  pageSize: number;
+  total: number;
 }

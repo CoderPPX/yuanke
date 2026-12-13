@@ -187,16 +187,38 @@ impl ApiClient {
         order: &str,
         size: i64,
     ) -> Result<Page<ReviewApiItem>> {
-        self.get(
-            session,
-            Endpoint::Reviews(id),
-            &[
-                ("order_by", order.to_owned()),
-                ("page", "1".to_owned()),
-                ("page_size", size.to_string()),
-            ],
-        )
-        .await
+        self.get_course_reviews_page(session, id, order, size, 1)
+            .await
+    }
+
+    pub async fn get_course_reviews_page(
+        &self,
+        session: ApiSession<'_>,
+        id: i64,
+        order: &str,
+        size: i64,
+        page: i64,
+    ) -> Result<Page<ReviewApiItem>> {
+        let response: Page<ReviewApiItem> = self
+            .get(
+                session,
+                Endpoint::Reviews(id),
+                &[
+                    ("order_by", order.to_owned()),
+                    ("page", page.to_string()),
+                    ("page_size", size.to_string()),
+                ],
+            )
+            .await?;
+        if response.items.iter().any(|review| review.course_id != id)
+            || response.page.is_some_and(|p| p != page)
+            || response.total.is_some_and(|t| {
+                t < 0 || (response.items.is_empty() && (page - 1).saturating_mul(size) < t)
+            })
+        {
+            return Err(AppError::Response);
+        }
+        Ok(response)
     }
 
     pub async fn get_course_trend(

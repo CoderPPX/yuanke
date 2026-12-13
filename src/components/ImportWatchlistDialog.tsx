@@ -40,7 +40,7 @@ export function ImportWatchlistDialog({
   initialTab?: ImportTab;
   isOnboarding?: boolean;
   hasJcourseKey: boolean;
-  onImported: (addedCodes: string[], autoSync: boolean) => void;
+  onImported: (addedCodes: string[], autoSync: boolean, source: ImportTab) => void;
 }) {
   const desktop = isTauriRuntime();
   const queryClient = useQueryClient();
@@ -113,6 +113,12 @@ export function ImportWatchlistDialog({
     retry: false,
   });
   const groups = groupsQuery.data ?? [];
+  const selectedGroupObj = groups.find((group) => group.name === selectedGroup) ?? null;
+  const groupImportableCount = (g: (typeof groups)[number]) =>
+    includeLimited
+      ? (g.requiredAndLimitedCourseCount ?? g.courseCount)
+      : (g.requiredCourseCount ?? g.courseCount);
+  const selectedImportableCount = selectedGroupObj ? groupImportableCount(selectedGroupObj) : null;
   const catalogLoading = semestersQuery.isFetching || catalogQuery.isFetching || searchPending || groupsQuery.isFetching;
   const catalogError = semestersQuery.error || catalogQuery.error || groupsQuery.error;
 
@@ -166,7 +172,7 @@ export function ImportWatchlistDialog({
         replaceExisting,
       });
       const codes = detail.groups.map((g) => g.code);
-      onImported(codes, hasJcourseKey && autoSync);
+      onImported(codes, hasJcourseKey && autoSync, "catalog");
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -205,7 +211,7 @@ export function ImportWatchlistDialog({
     try {
       await api.addCodesToWatchlist(watchlistId, jwResult.codes);
       await api.closeJwImportWindow().catch(() => {});
-      onImported(jwResult.codes, hasJcourseKey && autoSync);
+      onImported(jwResult.codes, hasJcourseKey && autoSync, "jw");
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -261,7 +267,7 @@ export function ImportWatchlistDialog({
           // Non-fatal: codes are already saved even if term list is temporarily unreachable
         }
       }
-      onImported(finalCodes, hasJcourseKey && autoSync);
+      onImported(finalCodes, hasJcourseKey && autoSync, "paste");
       setRawText("");
       setExtractedCodes([]);
       setFileName(null);
@@ -286,7 +292,7 @@ export function ImportWatchlistDialog({
         );
         return;
       }
-      onImported(res.importedCodes, false);
+      onImported(res.importedCodes, false, "jcourse");
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -333,11 +339,18 @@ export function ImportWatchlistDialog({
             {tab === "catalog" && (
               <Button
                 variant="primary"
-                disabled={catalogLoading || loading || !groups.some((group) => group.name === selectedGroup)}
+                disabled={
+                  catalogLoading ||
+                  loading ||
+                  !selectedGroupObj ||
+                  selectedImportableCount === 0
+                }
                 onClick={handleImportCatalogGroup}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                载入该专业课表
+                {selectedImportableCount != null && selectedImportableCount > 0
+                  ? `载入该专业课表（${selectedImportableCount} 门）`
+                  : "载入该专业课表"}
               </Button>
             )}
             {tab === "jw" && jwResult && jwResult.codes.length > 0 && (
@@ -490,6 +503,7 @@ export function ImportWatchlistDialog({
             ) : (
               groups.slice(0, 80).map((g) => {
                 const active = selectedGroup === g.name;
+                const importable = groupImportableCount(g);
                 return (
                   <button
                     key={g.name}
@@ -502,7 +516,9 @@ export function ImportWatchlistDialog({
                   >
                     <span className="truncate pr-3">{g.name}</span>
                     <span className="shrink-0 font-mono text-[11px] text-muted">
-                      {g.courseCount} 门课 · {g.lessonCount} 班
+                      {importable === g.courseCount
+                        ? `${importable} 门课 · ${g.lessonCount} 班`
+                        : `${importable} 门可载入 · 共 ${g.courseCount} 门`}
                     </span>
                   </button>
                 );

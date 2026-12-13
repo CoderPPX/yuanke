@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   GitCompare,
   Loader2,
   MapPin,
@@ -15,7 +16,7 @@ import {
   Search,
   UserCheck,
 } from "lucide-react";
-import { api } from "@/lib/tauri";
+import { api, copyTextSafe } from "@/lib/tauri";
 import { isPeCourse } from "@/lib/scheduleEngine";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type {
@@ -113,10 +114,13 @@ export function SearchPage({
   // Mode 1: Semester Catalog Browse
   const [semesters, setSemesters] = React.useState<CatalogSemester[]>([]);
   const [termId, setTermId] = React.useState("");
+  const [resultTermId, setResultTermId] = React.useState("");
   const [nature, setNature] = React.useState("");
   const [catalogItems, setCatalogItems] = React.useState<CatalogLesson[]>([]);
   const [catalogTotal, setCatalogTotal] = React.useState(0);
   const [catalogOffset, setCatalogOffset] = React.useState(0);
+  const [catalogInitialized, setCatalogInitialized] = React.useState(false);
+  const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
 
   // Mode 2: jCourse Course Search
   const [courseResults, setCourseResults] = React.useState<CourseItem[]>([]);
@@ -145,7 +149,7 @@ export function SearchPage({
   const [catalogAttempt, retryCatalog] = React.useReducer((n: number) => n + 1, 0);
   // Initialize semester list for catalog mode
   React.useEffect(() => {
-    if (mode !== "catalog" || semesters.length > 0) return;
+    if (mode !== "catalog" || catalogInitialized) return;
     const seq = ++searchReqSeqRef.current;
     const controller = new AbortController();
     searchRequest.current = controller;
@@ -155,6 +159,7 @@ export function SearchPage({
       .listCatalogSemesters(false, controller.signal)
       .then(async (list) => {
         if (searchReqSeqRef.current !== seq) return;
+        setSemesters(list);
         if (list.length > 0) {
           const latest = list[0];
           setTermId(latest.termId);
@@ -168,8 +173,9 @@ export function SearchPage({
           if (searchReqSeqRef.current !== seq) return;
           setCatalogItems(res.items);
           setCatalogTotal(res.total);
+          setResultTermId(latest.termId);
         }
-        setSemesters(list);
+        setCatalogInitialized(true);
       })
       .catch((err) => {
         if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
@@ -177,7 +183,7 @@ export function SearchPage({
       .finally(() => {
         if (searchReqSeqRef.current === seq) setLoading(false);
       });
-  }, [mode, semesters.length, catalogAttempt]);
+  }, [mode, catalogInitialized, catalogAttempt]);
 
   const runCatalogQuery = async (targetTerm: string, q: string, nat: string, offset: number) => {
     if (!targetTerm) return;
@@ -204,6 +210,7 @@ export function SearchPage({
         setCatalogItems(matched.slice(offset, offset + 40));
         setCatalogTotal(matched.length);
         setCatalogOffset(offset);
+        setResultTermId(targetTerm);
       } else {
         const res = await api.queryCatalogLessons({
           termId: targetTerm,
@@ -216,6 +223,7 @@ export function SearchPage({
         setCatalogItems(res.items);
         setCatalogTotal(res.total);
         setCatalogOffset(offset);
+        setResultTermId(targetTerm);
       }
     } catch (err) {
       if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
@@ -548,15 +556,41 @@ export function SearchPage({
                       </div>
                     </div>
 
-                    <Button
-                      variant={isAdded ? "secondary" : "outline"}
-                      size="sm"
-                      disabled={!activeWatchlistId}
-                      onClick={() => handleAddCode(lesson.code, termId)}
-                    >
-                      {isAdded ? <Check className="h-3.5 w-3.5 text-ok" /> : <Plus className="h-3.5 w-3.5" />}
-                      {isAdded ? "已加入课表" : "加入课表"}
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="复制课程代码"
+                        onClick={async () => {
+                          try {
+                            await copyTextSafe(lesson.code);
+                            setCopiedCode(lesson.code);
+                            setTimeout(
+                              () => setCopiedCode((cur) => (cur === lesson.code ? null : cur)),
+                              1600
+                            );
+                          } catch (err) {
+                            setError(extractErrorMessage(err));
+                          }
+                        }}
+                      >
+                        {copiedCode === lesson.code ? (
+                          <Check className="h-3.5 w-3.5 text-ok" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedCode === lesson.code ? "已复制" : "复制课号"}
+                      </Button>
+                      <Button
+                        variant={isAdded ? "secondary" : "outline"}
+                        size="sm"
+                        disabled={!activeWatchlistId || (loading && resultTermId !== termId)}
+                        onClick={() => handleAddCode(lesson.code, lesson.termId || resultTermId || termId)}
+                      >
+                        {isAdded ? <Check className="h-3.5 w-3.5 text-ok" /> : <Plus className="h-3.5 w-3.5" />}
+                        {isAdded ? "已加入课表" : "加入课表"}
+                      </Button>
+                    </div>
                   </div>
                 );
               })}

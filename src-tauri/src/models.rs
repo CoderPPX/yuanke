@@ -371,6 +371,8 @@ pub struct CatalogGroupOption {
     pub name: String,
     pub lesson_count: i64,
     pub course_count: i64,
+    pub required_course_count: i64,
+    pub required_and_limited_course_count: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -736,4 +738,90 @@ pub struct RawSyncPlan {
 pub struct SyncPlanTarget {
     pub id: String,
     pub term_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum LotteryAuditStatus {
+    Unreviewed,
+    Matched,
+    Switched,
+    Dropped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialSnapshotEntry {
+    pub code: String,
+    pub course_name: String,
+    pub picked_jxb_id: Option<String>,
+    pub teacher: String,
+    pub schedule_text: String,
+    pub backup_jxb_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialSnapshot {
+    pub watchlist_id: String,
+    pub term_id: String,
+    pub saved_at: String,
+    pub entries: Vec<TrialSnapshotEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotteryAuditItem {
+    pub status: LotteryAuditStatus,
+    pub actual_jxb_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotteryAuditState {
+    pub watchlist_id: String,
+    pub term_id: String,
+    pub updated_at: String,
+    pub items: std::collections::BTreeMap<String, LotteryAuditItem>,
+    pub extra_codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RushPlanState {
+    pub watchlist_id: String,
+    pub term_id: String,
+    pub course_order: Vec<String>,
+    pub class_ranks: std::collections::BTreeMap<String, Vec<String>>,
+    pub locked_codes: Vec<String>,
+    pub done_codes: Vec<String>,
+    #[serde(default)]
+    pub excluded_codes: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotteryAuditOptions {
+    pub add_dropped_to_rush: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotteryAuditResult {
+    pub detail: WatchlistDetail,
+    pub switched_count: usize,
+    pub added_extra_count: usize,
+    pub added_to_rush_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseReviewsPage {
+    pub items: Vec<ReviewItem>,
+    pub page: i64,
+    pub page_size: i64,
+    pub total: i64,
 }

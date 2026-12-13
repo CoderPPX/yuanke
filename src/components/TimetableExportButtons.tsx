@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { exportMenuPosition } from "@/lib/exportMenuPosition";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Bot,
   CalendarPlus,
   Check,
   ChevronDown,
@@ -11,7 +12,7 @@ import {
   Image as ImageIcon,
   Loader2,
 } from "lucide-react";
-import { Input } from "@/components/ui/primitives";
+import { ActionTooltip, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/tauri";
 import { buildScheduleGridBlocks, courseColorMap } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
@@ -20,13 +21,19 @@ import type { WatchlistSchedulePayload } from "@/types/ipc";
 export function TimetableExportButtons({
   plan,
   schedule,
+  onlyPicked = false,
   canExportExcel,
   onOpenExcel,
+  canExportAiPack = false,
+  onOpenAiPack,
 }: {
   plan: string;
   schedule: WatchlistSchedulePayload | null;
+  onlyPicked?: boolean;
   canExportExcel: boolean;
   onOpenExcel: () => void;
+  canExportAiPack?: boolean;
+  onOpenAiPack?: () => void;
 }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -106,7 +113,7 @@ export function TimetableExportButtons({
       let note = "";
       if (format === "png") {
         const { timetableImage } = await import("@/lib/timetableImageExport");
-        const blocks = buildScheduleGridBlocks(schedule);
+        const blocks = buildScheduleGridBlocks(schedule, undefined, { onlyPicked });
         const colors = courseColorMap(schedule.entries);
         blob = await timetableImage(plan, schedule.termId, schedule.entries, blocks, colors);
       } else {
@@ -165,31 +172,36 @@ export function TimetableExportButtons({
   }
 
   return (
-    <div className="shrink-0">
-      <button
-        type="button"
-        ref={triggerRef}
-        disabled={disabledAll}
-        onClick={() => open ? closeMenu() : setOpen(true)}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        className={cn(
-          "inline-flex h-8.5 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 text-[13px] font-medium transition-colors duration-150 select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none",
-          open
-            ? "border-accent/40 bg-accent-soft text-accent"
-            : "border-border bg-surface-subtle text-foreground hover:bg-surface-subtle/80"
-        )}
-      >
-        {busy ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <Download className="h-3.5 w-3.5" />
-        )}
-        <span>导出</span>
-        <ChevronDown
-          className={cn("h-3 w-3 opacity-65 transition-transform duration-150", open && "rotate-180")}
-        />
-      </button>
+    <ActionTooltip
+      align="right"
+      disabled={open}
+      tip="保存课表图片、日历文件、Excel 或 AI 选课包"
+    >
+      <div className="shrink-0">
+        <button
+          type="button"
+          ref={triggerRef}
+          disabled={disabledAll}
+          onClick={() => open ? closeMenu() : setOpen(true)}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          className={cn(
+            "inline-flex h-7.5 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none",
+            open
+              ? "border-accent/40 bg-accent-soft text-accent"
+              : "border-border bg-surface-subtle text-foreground hover:bg-surface-subtle/80"
+          )}
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="h-3.5 w-3.5" />
+          )}
+          <span>导出</span>
+          <ChevronDown
+            className={cn("h-3 w-3 opacity-65 transition-transform duration-150", open && "rotate-180")}
+          />
+        </button>
 
       {open && createPortal(
         <div
@@ -255,10 +267,33 @@ export function TimetableExportButtons({
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">导出表格与评价</span>
               <span className="block text-[11px] text-muted">
-                {canExportExcel ? "Excel 课表与课程评分" : "需先点「同步评分」后导出"}
+                {canExportExcel ? "Excel 课表与课程评分" : "连接选课社区同步评分后导出"}
               </span>
             </span>
           </button>
+
+          {onOpenAiPack && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!busy || !canExportAiPack}
+              onClick={() => {
+                closeMenu();
+                onOpenAiPack();
+              }}
+              className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+            >
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft/75 text-accent">
+                <Bot className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-semibold text-foreground">AI 选课分析包</span>
+                <span className="block text-[11px] text-muted">
+                  {canExportAiPack ? "整理评价发给 DeepSeek、Kimi 帮挑课" : "连接选课社区并同步评分后可用"}
+                </span>
+              </span>
+            </button>
+          )}
 
           {askDate && (
             <div className="mt-1.5 border-t border-border px-2 pt-2 pb-1 space-y-1.5">
@@ -290,6 +325,7 @@ export function TimetableExportButtons({
         </div>,
         document.body
       )}
-    </div>
+      </div>
+    </ActionTooltip>
   );
 }

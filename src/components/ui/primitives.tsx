@@ -74,6 +74,41 @@ export function YuanKeLogo({ size = 32, className }: { size?: number; className?
 }
 
 /**
+ * Lightweight desktop hover tooltip (pure GPU opacity/transform, zero blur, hidden on touch).
+ */
+export function ActionTooltip({
+  tip,
+  align = "center",
+  disabled = false,
+  className,
+  children,
+}: {
+  tip?: string;
+  align?: "left" | "center" | "right";
+  disabled?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  if (!tip || disabled) return <>{children}</>;
+  return (
+    <span className={cn("group/tip relative inline-flex shrink-0", className)}>
+      {children}
+      <span
+        role="tooltip"
+        className={cn(
+          "pointer-events-none hidden md:group-hover/tip:block md:group-focus-within/tip:block tooltip-enter absolute top-full z-40 mt-2 w-max max-w-64 whitespace-normal break-words text-left rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-normal leading-snug text-secondary shadow-[0_6px_20px_rgba(32,30,28,0.12)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]",
+          align === "left" && "left-0",
+          align === "center" && "left-1/2 -translate-x-1/2",
+          align === "right" && "right-0"
+        )}
+      >
+        {tip}
+      </span>
+    </span>
+  );
+}
+
+/**
  * Apple HIG smooth sliding-pill segmented control (pure GPU transform transition).
  */
 export function SegmentedControl<T extends string>({
@@ -83,7 +118,7 @@ export function SegmentedControl<T extends string>({
   className,
   size = "md",
 }: {
-  options: { value: T; label: string; icon?: React.ComponentType<{ className?: string }>; dot?: boolean }[];
+  options: { value: T; label: string; tip?: string; icon?: React.ComponentType<{ className?: string }>; dot?: boolean }[];
   value: T;
   onChange: (value: T) => void;
   className?: string;
@@ -112,7 +147,7 @@ export function SegmentedControl<T extends string>({
           transform: `translateX(${activeIndex * 100}%)`,
         }}
       />
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const Icon = opt.icon;
         const active = opt.value === value;
         return (
@@ -121,14 +156,27 @@ export function SegmentedControl<T extends string>({
             type="button"
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors duration-150 cursor-pointer",
-              size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-xs",
+              "group/seg relative z-10 inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors duration-150 cursor-pointer",
+              size === "sm"
+                ? "px-2 py-1 text-[11.5px] sm:px-2.5 sm:text-xs"
+                : "px-2 py-1.5 text-[11.5px] sm:px-3 sm:text-xs",
               active ? "text-foreground" : "text-muted hover:text-foreground"
             )}
           >
             {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
             <span>{opt.label}</span>
             {opt.dot && <span className="h-1.5 w-1.5 rounded-full bg-ok" />}
+            {opt.tip && (
+              <span
+                role="tooltip"
+                className={cn(
+                  "pointer-events-none hidden md:group-hover/seg:block md:group-focus-visible/seg:block tooltip-enter absolute top-full z-40 mt-2.5 w-max max-w-64 whitespace-normal break-words rounded-lg border border-border bg-surface px-2.5 py-1.5 text-left text-[11.5px] font-normal leading-snug text-secondary shadow-[0_6px_20px_rgba(32,30,28,0.12)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]",
+                  idx === 0 ? "left-0" : idx === count - 1 ? "right-0" : "left-1/2 -translate-x-1/2"
+                )}
+              >
+                {opt.tip}
+              </span>
+            )}
           </button>
         );
       })}

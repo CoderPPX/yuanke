@@ -16,10 +16,18 @@ import {
 import {
   buildDisambiguatedPlanLabels,
   buildScheduleGridBlocks,
+  getConflictingCodesFor,
   layoutDayBlocks,
   layoutDayItems,
   nextStableCourseColors,
 } from "../src/lib/timetable.ts";
+import { computeReviewOverlapGroups, computeReviewOverlaps } from "../src/lib/planReview.ts";
+import { normalizeCatalogLesson } from "../src/lib/catalogParser.ts";
+import {
+  computeFirstChoicePickSync,
+  reorderRankedIds,
+  resolveRankedClasses,
+} from "../src/lib/rushOrder.ts";
 import { computeTrendGeometry, computeYAxis } from "../src/lib/trendGeometry.ts";
 import { sanitizeFilenameBase } from "../src/lib/filename.ts";
 import { echoesKey } from "../server/public-fields.mjs";
@@ -546,6 +554,11 @@ test("property: project red-lines, landing zero-blur/circular-dots, Rust release
   // 8. Collapsed sidebar inert focus-trap protection & cross-manifest version lockstep
   const appTsx = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
   assert.match(appTsx, /data-plan-sidebar[\s\S]{0,120}inert=\{sidebarCollapsed\}/);
+  assert.match(appTsx, /yuanke-overlay-open/, "Ctrl/Cmd+B must respect open modal overlays");
+  assert.match(appTsx, /window\.confirm/, "Deleting a non-empty plan must require confirmation");
+  const watchlistTsx = fs.readFileSync(path.join(ROOT, "src/pages/WatchlistPage.tsx"), "utf8");
+  assert.doesNotMatch(watchlistTsx, /bottom-18\s+md:bottom-5/, "Floating bar must not overlap tablet bottom nav");
+  assert.doesNotMatch(landing, /\.t-note\s*\{\s*display:\s*none/, "Landing Key disclosure caption must remain visible on mobile");
   const tauriConf = JSON.parse(fs.readFileSync(path.join(ROOT, "src-tauri/tauri.conf.json"), "utf8"));
   const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
   assert.equal(tauriConf.version, pkg.version, "tauri.conf.json version must match package.json");
@@ -710,5 +723,495 @@ test("property: sanitizeFilenameBase guarantees valid Windows/macOS filenames fo
     assert.doesNotMatch(out, /[\\/:*?"<>|\x00-\x1f]/);
     assert.ok(!out.endsWith(".") && !out.endsWith(" "));
     assert.ok(!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(out));
+  }
+});
+
+// =============================================================================
+// Property 13: Multi-Option Stack Collapse & Transient 4+ Pattern Preview Isolation
+// =============================================================================
+test("property: persistent 2-3 option courses collapse cleanly into stacks while transient 4+ previews never invalidate stack IDs (200 trials)", () => {
+  const rng = createRng(0x09710013);
+  const mkEntry = (code, patterns, picked = false) => ({
+    code,
+    courseName: `课${code}`,
+    credit: 3,
+    department: "学院",
+    courseNature: "必修",
+    pickedJxbId: picked ? `${code}-0` : null,
+    allCachedCourses: [],
+    bestOfferedScore: 4.5,
+    totalReviews: 10,
+    offeredClasses: patterns.map((timeSlots, i) => ({
+      picked: picked && i === 0,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: makeLesson(code, `${code}-${i}`, timeSlots),
+    })),
+  });
+
+  for (let trial = 0; trial < 200; trial++) {
+    const fixedEntries = Array.from({ length: rng.int(3, 5) }, (_, i) =>
+      mkEntry(`FX${i}`, [[{ day: 1, startPeriod: rng.int(1, 3), endPeriod: rng.int(3, 5), weekMask: rng.pick([0xffff, 0x5555, 0xaaaa]), weeksText: "", location: "" }]])
+    );
+    const optCount = rng.int(2, 3);
+    const optEntry = mkEntry(
+      "OPT",
+      Array.from({ length: optCount }, (_, i) => [
+        { day: 1, startPeriod: 1 + i, endPeriod: 2 + i, weekMask: 0xffff, weeksText: "", location: "" },
+      ])
+    );
+    const bigEntry = mkEntry(
+      "BIG",
+      Array.from({ length: rng.int(4, 7) }, (_, i) => [
+        { day: 1, startPeriod: 1 + (i % 4), endPeriod: 2 + (i % 4), weekMask: 1 << i, weeksText: "", location: "" },
+      ])
+    );
+
+    const baseSchedule = {
+      watchlistId: `wl-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName: "",
+      catalogSynced: true,
+      entries: [...fixedEntries, optEntry, bigEntry],
+    };
+
+    const baseDay1 = buildScheduleGridBlocks(baseSchedule, null).filter((b) => b.day === 1);
+    const baseItems = layoutDayItems(baseDay1, 2);
+    const baseStackIds = baseItems.filter((it) => it.kind === "stack").map((it) => it.id).sort();
+
+    // Persistent blocks without transient preview never squeeze any card > 2 columns
+    for (const it of baseItems) {
+      if (it.kind === "single") {
+        assert.ok(it.block.colCount <= 2, `trial ${trial}: persistent card squeezed to ${it.block.colCount} cols`);
+      }
+    }
+
+    // Focusing BIG (transient 4+ pattern preview) must preserve the EXACT stack IDs of underlying courses
+    const focusedDay1 = buildScheduleGridBlocks(baseSchedule, "BIG").filter((b) => b.day === 1);
+    const focusedItems = layoutDayItems(focusedDay1, 2);
+    const focusedStackIds = focusedItems.filter((it) => it.kind === "stack").map((it) => it.id).sort();
+    assert.deepEqual(focusedStackIds, baseStackIds, `trial ${trial}: transient 4+ preview mutated underlying stack IDs`);
+  }
+});
+
+// =============================================================================
+// Property 14: Review Overlap Groups Cluster Equivalence, Symmetry & Safe "只留这门"
+// =============================================================================
+test("property: computeReviewOverlapGroups partitions all genuine collisions symmetrically and 'keep-only' leaves keep 100% conflict-free (300 trials)", () => {
+  const rng = createRng(0x64009014);
+  const mkEntry = (code, slots) => ({
+    code,
+    courseName: `课${code}`,
+    credit: 2,
+    department: "学院",
+    courseNature: "必修",
+    pickedJxbId: null,
+    allCachedCourses: [],
+    bestOfferedScore: null,
+    totalReviews: 0,
+    offeredClasses: [{ picked: false, conflictsWith: [], matchedCourse: null, lesson: makeLesson(code, `${code}-0`, slots) }],
+  });
+
+  for (let trial = 0; trial < 300; trial++) {
+    const n = rng.int(2, 8);
+    const entries = Array.from({ length: n }, (_, i) => {
+      const slotCount = rng.int(1, 3);
+      return mkEntry(`G${i}`, Array.from({ length: slotCount }, () => randomSlot(rng)));
+    });
+    const schedule = { watchlistId: `wl-${trial}`, termId: "2026-2027_1", termUpdatedAt: "", groupName: "", catalogSynced: true, entries };
+    const pairs = computeReviewOverlaps(schedule);
+    const groups = computeReviewOverlapGroups(schedule);
+
+    // Every code appears in at most 1 connected cluster
+    const codeToGroup = new Map();
+    for (const g of groups) {
+      assert.ok(g.entries.length >= 2);
+      assert.ok(g.times.length >= 1);
+      for (const e of g.entries) {
+        assert.ok(!codeToGroup.has(e.code), `trial ${trial}: code ${e.code} duplicated across clusters`);
+        codeToGroup.set(e.code, g);
+      }
+      // Symmetry & non-reflexivity of conflictsByCode
+      for (const a of g.entries) {
+        const list = g.conflictsByCode[a.code] ?? [];
+        assert.ok(!list.includes(a.code), `trial ${trial}: self-conflict in conflictsByCode`);
+        for (const bCode of list) {
+          assert.ok((g.conflictsByCode[bCode] ?? []).includes(a.code), `trial ${trial}: asymmetric conflictsByCode`);
+        }
+        // Simulating "只留这门" (removing conflictsByCode[a.code]) leaves `a` 0-conflict with all survivors in group
+        const removed = new Set(list);
+        const survivors = g.entries.filter((x) => !removed.has(x.code));
+        const afterPairs = computeReviewOverlaps({ ...schedule, entries: survivors });
+        assert.ok(
+          !afterPairs.some((p) => p.left.code === a.code || p.right.code === a.code),
+          `trial ${trial}: keep-only left remaining conflict for ${a.code}`
+        );
+      }
+    }
+
+    // Every overlapping pair from computeReviewOverlaps MUST belong to the exact same cluster and link in conflictsByCode
+    for (const p of pairs) {
+      const ga = codeToGroup.get(p.left.code);
+      const gb = codeToGroup.get(p.right.code);
+      assert.ok(ga && ga === gb, `trial ${trial}: overlapping pair ${p.left.code}/${p.right.code} split across clusters`);
+      assert.ok(ga.conflictsByCode[p.left.code].includes(p.right.code));
+      assert.ok(ga.conflictsByCode[p.right.code].includes(p.left.code));
+    }
+  }
+});
+
+// =============================================================================
+// Property 15: ConflictStack getConflictingCodesFor Symmetry & Odd/Even Preservation
+// =============================================================================
+test("property: getConflictingCodesFor is exact, symmetric, and never flags odd/even coexisting courses (200 trials)", () => {
+  const rng = createRng(0x57ac0015);
+  for (let trial = 0; trial < 200; trial++) {
+    const count = rng.int(3, 7);
+    const entries = Array.from({ length: count }, (_, i) => {
+      const start = rng.int(1, 3);
+      const end = start + rng.int(1, 2);
+      const mask = rng.pick([0xffff, 0x5555, 0xaaaa, 0x00ff, 0xff00]);
+      return {
+        code: `S${i}`,
+        courseName: `课S${i}`,
+        credit: 2,
+        department: "学院",
+        courseNature: "必修",
+        pickedJxbId: null,
+        allCachedCourses: [],
+        bestOfferedScore: null,
+        totalReviews: 0,
+        offeredClasses: [{
+          picked: false,
+          conflictsWith: [],
+          matchedCourse: null,
+          lesson: makeLesson(`S${i}`, `S${i}-0`, [{ day: 2, startPeriod: start, endPeriod: end, weekMask: mask, weeksText: "", location: "" }]),
+        }],
+      };
+    });
+    const blocks = buildScheduleGridBlocks({ watchlistId: `wl-${trial}`, termId: "2026-2027_1", termUpdatedAt: "", groupName: "", catalogSynced: true, entries });
+    const items = layoutDayItems(blocks.filter((b) => b.day === 2), 2);
+    for (const it of items) {
+      if (it.kind !== "stack") continue;
+      for (const a of it.blocks) {
+        const hit = getConflictingCodesFor(it, a.code);
+        assert.ok(!hit.includes(a.code));
+        for (const b of it.blocks) {
+          if (a.code === b.code) continue;
+          const exact = (a.rawSlots ?? [a]).some((sa) => (b.rawSlots ?? [b]).some((sb) => slotsOverlap(sa, sb)));
+          assert.equal(hit.includes(b.code), exact, `trial ${trial}: getConflictingCodesFor mismatch ${a.code} vs ${b.code}`);
+        }
+      }
+    }
+  }
+});
+
+// =============================================================================
+// Property 16: Hovered 4+ Pattern Class & Picked-Course Alternative Hover Preview
+// =============================================================================
+test("property: hovering any class of a 4+ pattern course or picked course renders its live preview without mutating occupied slots (150 trials)", () => {
+  const rng = createRng(0x407e0016);
+  for (let trial = 0; trial < 150; trial++) {
+    const patternCount = rng.int(8, 16);
+    const bigClasses = Array.from({ length: patternCount }, (_, i) => ({
+      picked: false,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: makeLesson("MARX", `MARX-${i}`, [{ day: (i % 5) + 1, startPeriod: 1 + (i % 6), endPeriod: 2 + (i % 6), weekMask: 1 << (i % 16), weeksText: "", location: "" }]),
+    }));
+    const pickedClasses = [
+      { picked: true, conflictsWith: [], matchedCourse: null, lesson: makeLesson("CS100", "CS100-0", [{ day: 1, startPeriod: 1, endPeriod: 2, weekMask: 0xffff, weeksText: "", location: "" }]) },
+      { picked: false, conflictsWith: [], matchedCourse: null, lesson: makeLesson("CS100", "CS100-1", [{ day: 3, startPeriod: 3, endPeriod: 4, weekMask: 0xffff, weeksText: "", location: "" }]) },
+    ];
+    const schedule = {
+      watchlistId: `wl-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName: "",
+      catalogSynced: true,
+      entries: [
+        { code: "MARX", courseName: "思政", credit: 3, department: "马院", courseNature: "必修", pickedJxbId: null, allCachedCourses: [], bestOfferedScore: null, totalReviews: 0, offeredClasses: bigClasses },
+        { code: "CS100", courseName: "编程", credit: 4, department: "电院", courseNature: "必修", pickedJxbId: "CS100-0", allCachedCourses: [], bestOfferedScore: null, totalReviews: 0, offeredClasses: pickedClasses },
+      ],
+    };
+
+    // Hover any random class beyond the 7-pattern cap
+    const targetIdx = rng.int(7, patternCount - 1);
+    const targetId = `MARX-${targetIdx}`;
+    const blocksBig = buildScheduleGridBlocks(schedule, "MARX", { hoveredJxbId: targetId });
+    assert.ok(blocksBig.some((b) => b.candidateJxbId === targetId), `trial ${trial}: hovered class ${targetId} missing from preview`);
+    // Picked CS100 block remains completely untouched
+    const csBlock = blocksBig.find((b) => b.code === "CS100" && b.slotMode === "picked");
+    assert.ok(csBlock && csBlock.day === 1 && csBlock.startPeriod === 1);
+
+    // Hover alternative class of an already-picked course
+    const blocksPickedHover = buildScheduleGridBlocks(schedule, "CS100", { hoveredJxbId: "CS100-1" });
+    assert.ok(blocksPickedHover.some((b) => b.candidateJxbId === "CS100-1" && b.day === 3 && b.isAlternative));
+  }
+});
+
+// =============================================================================
+// Property 17: Catalog Parser Multi-Segment Parity, Room Alignment & Fuzz Resilience
+// =============================================================================
+test("property: normalizeCatalogLesson preserves odd/even bitmasks, aligns rooms safely, and never throws on fuzz inputs (200 trials)", () => {
+  const rng = createRng(0xca7a0017);
+  const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  const parities = ["", "(单)", "(双)"];
+
+  for (let trial = 0; trial < 200; trial++) {
+    const segCount = rng.int(1, 3);
+    const segs = [];
+    const rooms = [];
+    const expectedMasks = [];
+    for (let s = 0; s < segCount; s++) {
+      const d = rng.int(1, 7);
+      const p1 = rng.int(1, 12);
+      const p2 = Math.min(14, p1 + rng.int(0, 2));
+      const w1 = rng.int(1, 8);
+      const w2 = rng.int(Math.min(16, w1 + 1), 16);
+      const par = rng.pick(parities);
+      segs.push(`${days[d - 1]}${p1 === p2 ? p1 : `${p1}-${p2}`}节{${w1}-${w2}周${par}}`);
+      rooms.push(`东上院${100 + s}`);
+      let mask = 0;
+      for (let w = w1; w <= w2; w++) {
+        if (par === "(单)" && w % 2 === 0) continue;
+        if (par === "(双)" && w % 2 === 1) continue;
+        mask |= 1 << (w - 1);
+      }
+      expectedMasks.push(mask >>> 0);
+    }
+    const parsed = normalizeCatalogLesson(
+      { kch: `TST${trial}`, jxbmc: `TST${trial}-01`, sksj: segs.join(";"), jxdd: rooms.join(";") },
+      "2026-2027_1"
+    );
+    assert.equal(parsed.timeSlots.length, segCount);
+    for (let s = 0; s < segCount; s++) {
+      assert.equal(parsed.timeSlots[s].weekMask >>> 0, expectedMasks[s], `trial ${trial} seg ${s}: weekMask mismatch`);
+      assert.equal(parsed.timeSlots[s].location, rooms[s], `trial ${trial} seg ${s}: room alignment mismatch`);
+    }
+
+    // Adversarial/malformed inputs must never throw
+    assert.doesNotThrow(() =>
+      normalizeCatalogLesson(
+        {
+          kch: `FUZZ${trial}`,
+          sksj: rng.pick([null, undefined, "", "待定", "周八99-100节{0-99周}", ";;;", "周一1-2节{单}"]),
+          jxdd: rng.pick([null, "", "甲;乙;丙;丁", ";"]),
+          xqj: rng.pick([null, 0, 99, "bad"]),
+          jc: rng.pick([null, -1, 0, 1 << 20]),
+          zcd: rng.pick([null, -1, 0, "nan"]),
+        },
+        "2026-2027_1"
+      )
+    );
+  }
+});
+
+// =============================================================================
+// Property 18: Rush List Drag-Reorder & Bidirectional #1 First-Choice <-> Timetable Sync
+// =============================================================================
+test("property: Rush List #1 always mirrors timetable pick, lock protects #1, and dragging #1 syncs pick cleanly (300 trials)", () => {
+  const rng = createRng(0x40540018);
+  for (let trial = 0; trial < 300; trial++) {
+    const classCount = rng.int(2, 8);
+    const pickedIdx = rng.bool(0.75) ? rng.int(0, classCount - 1) : -1;
+    const pickedId = pickedIdx >= 0 ? `J${pickedIdx}` : null;
+    const entry = {
+      code: `R${trial}`,
+      courseName: `课R${trial}`,
+      credit: 3,
+      department: "学院",
+      courseNature: "必修",
+      pickedJxbId: pickedId,
+      allCachedCourses: [],
+      bestOfferedScore: 4.5,
+      totalReviews: 10,
+      offeredClasses: Array.from({ length: classCount }, (_, i) => ({
+        picked: i === pickedIdx,
+        conflictsWith: rng.bool(0.25) ? ["CS100"] : [],
+        matchedCourse: { rating: { score: 2 + rng.next() * 3, count: rng.int(0, 40) } },
+        lesson: makeLesson(`R${trial}`, `J${i}`, []),
+      })),
+    };
+
+    // 1) Even with an arbitrary saved order (possibly outdated or missing pickedId), pickedId is ALWAYS #1
+    const shuffled = Array.from({ length: classCount }, (_, i) => `J${i}`).sort(() => rng.next() - 0.5);
+    const saved = rng.bool(0.7) ? shuffled.slice(0, rng.int(1, classCount)) : undefined;
+    const resolved = resolveRankedClasses(entry, saved);
+    if (pickedId) {
+      assert.equal(resolved[0]?.lesson.jxbId, pickedId, `trial ${trial}: picked class must always be #1`);
+    }
+    // No duplicate jxbIds
+    assert.equal(new Set(resolved.map((o) => o.lesson.jxbId)).size, resolved.length);
+
+    // 2) Reorder invariants: permutation conservation + lock protects index 0
+    const ids = resolved.map((o) => o.lesson.jxbId);
+    if (ids.length >= 2) {
+      const from = rng.int(0, ids.length - 1);
+      const to = rng.int(0, ids.length - 1);
+      const lockedNext = reorderRankedIds(ids, from, to, true);
+      assert.equal(lockedNext[0], ids[0], `trial ${trial}: locked #1 must never move or be displaced`);
+      assert.deepEqual([...lockedNext].sort(), [...ids].sort());
+
+      const unlockedNext = reorderRankedIds(ids, from, to, false);
+      assert.deepEqual([...unlockedNext].sort(), [...ids].sort());
+      assert.equal(unlockedNext[to], ids[from]);
+
+      // 3) Sync invariant: promoting a new #1 when unlocked MUST request timetable pick update; locked NEVER does
+      const lockSync = computeFirstChoicePickSync(pickedId, lockedNext, true, true);
+      assert.equal(lockSync.shouldUpdatePick, false);
+
+      const promoteNext = reorderRankedIds(ids, ids.length - 1, 0, false);
+      const promoteSync = computeFirstChoicePickSync(pickedId, promoteNext, false, true);
+      if (promoteNext[0] !== pickedId) {
+        assert.equal(promoteSync.shouldUpdatePick, true);
+        assert.equal(promoteSync.nextPickJxbId, promoteNext[0]);
+      }
+
+      // Reordering backups (#2/#3) when #1 is already picked must NOT trigger unnecessary pick writes
+      if (ids.length >= 3 && pickedId === ids[0]) {
+        const backupSwap = reorderRankedIds(ids, 1, 2, false);
+        const backupSync = computeFirstChoicePickSync(pickedId, backupSwap, false, false);
+        assert.equal(backupSync.shouldUpdatePick, false);
+      }
+    }
+  }
+});
+
+// =============================================================================
+// Property 19 (B1-02): ConflictStack.hasConflict Ignores Preview-Only Overlaps
+// =============================================================================
+test("property: layoutDayItems stack hasConflict is false when only multi_preview options overlap fixed courses (200 trials)", () => {
+  const rng = createRng(0xb1020019);
+  const mkEntry = (code, patterns, picked = false) => ({
+    code,
+    courseName: `课${code}`,
+    credit: 3,
+    department: "船建学院",
+    courseNature: "必修",
+    pickedJxbId: picked ? `${code}-0` : null,
+    allCachedCourses: [],
+    bestOfferedScore: 4.2,
+    totalReviews: 8,
+    offeredClasses: patterns.map((timeSlots, i) => ({
+      picked: picked && i === 0,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: makeLesson(code, `${code}-${i}`, timeSlots),
+    })),
+  });
+
+  for (let trial = 0; trial < 200; trial++) {
+    // 1 fixed course on Tue 2-4 + 2 multi_preview courses each having 2-3 options including Tue 2-4
+    const fixed = mkEntry("FX0", [
+      [{ day: 2, startPeriod: 2, endPeriod: 4, weekMask: 0xffff, weeksText: "1-16周", location: "" }],
+    ]);
+    const previews = Array.from({ length: rng.int(2, 3) }, (_, i) =>
+      mkEntry(`PR${i}`, [
+        [{ day: 2, startPeriod: 2, endPeriod: 4, weekMask: 0xffff, weeksText: "1-16周", location: "" }],
+        [{ day: rng.pick([1, 3, 4, 5]), startPeriod: rng.int(6, 9), endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "" }],
+      ])
+    );
+    const schedule = {
+      watchlistId: `wl-b102-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName: "",
+      catalogSynced: true,
+      entries: [fixed, ...previews],
+    };
+    assert.equal(computeReviewOverlapGroups(schedule).length, 0);
+    const day2 = buildScheduleGridBlocks(schedule, null).filter((b) => b.day === 2);
+    const items = layoutDayItems(day2, 2);
+    const stacks = items.filter((it) => it.kind === "stack");
+    assert.ok(stacks.length >= 1, `trial ${trial}: expected preview+fixed overlap to form a stack`);
+    for (const s of stacks) {
+      assert.equal(
+        s.hasConflict,
+        false,
+        `trial ${trial}: preview-only stack must NOT be flagged red hasConflict when 0 real courses conflict`
+      );
+    }
+  }
+});
+
+// =============================================================================
+// Property 20 (B2-02): Gen-Ed Heuristic Rejects STEM, Coding & Graduate Courses
+// =============================================================================
+test("property: matchesGenedModule never leaks STEM/coding/graduate courses into Humanities/Arts/Social (300 trials)", () => {
+  const rng = createRng(0xb2020020);
+  const leakedCases = [
+    { code: "PHY3751", name: "物理文化导论", department: "物理与天文学院", courseNature: "限选", note: "" },
+    { code: "PHY6006", name: "高等物理(研)", department: "物理与天文学院", courseNature: "选修", note: "" },
+    { code: "ICE4404P", name: "编程语言理论", department: "电子信息与电气工程学院", courseNature: "专业选修", note: "" },
+    { code: "BUSS3602", name: "MATLAB编程与建模", department: "安泰经济与管理学院", courseNature: "限选", note: "" },
+  ];
+  for (const c of leakedCases) {
+    const lesson = { ...makeLesson(c.code, `${c.code}-1`, []), ...c };
+    for (const mod of ["人文学科", "艺术修养（2022）", "中华优秀传统文化（2022）", "社会科学"]) {
+      assert.equal(matchesGenedModule(lesson, mod), false, `${c.code} ${c.name} leaked into ${mod}`);
+    }
+  }
+
+  const stemPrefixes = ["PHY", "PHYS", "ICE", "CS", "EE", "NAOE", "BME", "ME", "MATH", "CHEM", "BIO", "STAT", "PE", "MARX"];
+  const codingWords = ["编程", "MATLAB", "Python", "C++", "算法", "机器学习", "实验", "动力学", "量子"];
+  const decoyWords = ["语言", "文化", "设计", "经济", "管理", "传播"];
+  for (let trial = 0; trial < 300; trial++) {
+    const isGrad = rng.bool(0.4);
+    const prefix = isGrad ? rng.pick(["HUM", "ART", "ECON", "LAW", ...stemPrefixes]) : rng.pick(stemPrefixes);
+    const num = isGrad ? rng.int(5000, 8999) : rng.int(1001, 4999);
+    const name = `${rng.pick(codingWords)}与${rng.pick(decoyWords)}${isGrad ? "(研)" : ""}`;
+    const lesson = {
+      ...makeLesson(`${prefix}${num}`, `J-${trial}`, []),
+      name,
+      department: rng.pick(["物理与天文学院", "安泰经济与管理学院", "人文学院"]),
+      courseNature: rng.pick(["限选", "专业选修", "任选", ""]),
+      note: "",
+    };
+    for (const mod of ["人文学科", "艺术修养（2022）", "中华优秀传统文化（2022）", "社会科学"]) {
+      assert.equal(
+        matchesGenedModule(lesson, mod),
+        false,
+        `trial ${trial}: ${lesson.code} ${lesson.name} leaked into ${mod}`
+      );
+    }
+  }
+
+  // Genuine undergraduate Humanities & Social Gen-Ed courses MUST still match
+  const validHum = {
+    ...makeLesson("HUM1201", "HUM-1", []),
+    name: "西方艺术史导论",
+    department: "人文学院",
+    courseNature: "通识核心课程",
+    note: "",
+  };
+  const validSoc = {
+    ...makeLesson("ECON1101", "ECON-1", []),
+    name: "微观经济学原理",
+    department: "安泰经济与管理学院",
+    courseNature: "任选",
+    note: "",
+  };
+  assert.equal(matchesGenedModule(validHum, "人文学科"), true);
+  assert.equal(matchesGenedModule(validSoc, "社会科学"), true);
+});
+
+// =============================================================================
+// Property 21 (B4-VIEW-01): Hidden Tooltips Never Inflate Horizontal scrollWidth
+// =============================================================================
+test("structural invariant: desktop tooltips in primitives.tsx remain display:none until hovered/focused", () => {
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "src/components/ui/primitives.tsx"), "utf8");
+  const tooltipBlocks = src.match(/role="tooltip"[\s\S]{0,700}>/g) ?? [];
+  assert.ok(tooltipBlocks.length >= 2, "expected ActionTooltip and SegmentedControl tooltips");
+  for (const block of tooltipBlocks) {
+    assert.ok(
+      !block.includes("hidden md:block"),
+      `tooltip must stay display:none until hovered/focused (found 'hidden md:block'): ${block}`
+    );
+    assert.ok(
+      block.includes("group-hover/") && block.includes(":block"),
+      `tooltip must toggle display via group-hover: ${block}`
+    );
   }
 });

@@ -126,16 +126,21 @@ fn sanitize_windows_stem(raw: &str) -> String {
     if trimmed.is_empty() {
         return "课表".into();
     }
-    let upper = trimmed.to_ascii_uppercase();
+    let stem = trimmed.split('.').next().unwrap_or("").trim_end();
+    let upper = stem.to_ascii_uppercase();
     let is_reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.len() == 4
-            && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+            && upper.chars().count() == 4
+            && matches!(upper.chars().last(), Some('1'..='9' | '¹' | '²' | '³')));
+    let mut safe = trimmed.to_owned();
     if is_reserved {
-        format!("{trimmed}_")
-    } else {
-        trimmed.chars().take(64).collect()
+        safe.insert(stem.len(), '_');
     }
+    safe.chars()
+        .take(64)
+        .collect::<String>()
+        .trim_end_matches(['.', ' '])
+        .to_owned()
 }
 
 #[tauri::command]
@@ -484,6 +489,10 @@ mod tests {
         assert_eq!(&row[1], "'=课程");
         assert_eq!(&row[17], SOURCE);
 
+        assert_eq!(sanitize_windows_stem("CON.backup"), "CON_.backup");
+        assert_eq!(sanitize_windows_stem("LPT²"), "LPT²_");
+        assert_eq!(sanitize_windows_stem("com³.jpg"), "com³_.jpg");
+        assert_eq!(sanitize_windows_stem(&"😀".repeat(65)), "😀".repeat(64));
         assert_eq!(sanitize_windows_stem("CON"), "CON_");
         assert_eq!(sanitize_windows_stem("com1"), "com1_");
         assert_eq!(sanitize_windows_stem("我的课表... "), "我的课表");

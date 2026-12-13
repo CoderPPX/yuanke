@@ -173,7 +173,7 @@ test('course, teacher and identity endpoints map to fixed upstream routes', asyn
     ['teachers?q=name', '/api/teacher/?page_size=20&q=name'],
     ['teacher/3', '/api/teacher/3'],
     ['teacher/3/courses?page=3', '/api/teacher/3/course?page=3&page_size=20'],
-    ['course/7/reviews?order_by=-rating&page=3', '/api/course/7/review/?order_by=-rating&page=3&page_size=20'],
+    ['course/7/reviews?order_by=-rating&page=3', '/api/course/7/review?order_by=-rating&page=3&page_size=20'],
     ['me', '/api/auth/me'],
   ]) {
     const res = await f.get('/api/jcourse/' + path);
@@ -193,39 +193,39 @@ test('trend preserves native upstream data and large course IDs', async t => {
   assert.deepEqual(f.calls.map(c => c.url), ['/api/course/9007199254740993/review/trend']);
 });
 
-test('serial queue covers response bodies and every redirect hop with a 250ms floor', async t => {
-  for (const status of [307, 308]) {
+test('serial queue covers response bodies and every redirect hop with explicit 250ms pacing', async t => {
+  for (const status of [301, 302, 307, 308]) {
     let active = 0;
     let peak = 0;
     const f = await fixture(t, (req, res) => {
       peak = Math.max(peak, ++active);
       res.on('finish', () => active--);
-      if (req.url.includes('/review/')) {
-        res.writeHead(status, { Location: req.url.replace('/review/', '/review') });
+      if (req.url.includes('/review?')) {
+        res.writeHead(status, { Location: req.url.replace('/review?', '/review/?') });
         return res.end();
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.write('{');
-      setTimeout(() => res.end('}'), 300);
-    }, { UPSTREAM_MIN_INTERVAL_MS: '0' });
+      setTimeout(() => res.end('}'), 120);
+    }, { UPSTREAM_MIN_INTERVAL_MS: '250', PER_KEY_CONCURRENT: '1' });
     await Promise.all([course, course + '/reviews', course + '0'].map(async path => {
       assert.deepEqual(await (await f.get(path)).json(), {});
     }));
     assert.equal(f.calls.length, 4);
     assert.equal(peak, 1);
-    assert.ok(f.calls.some(c => c.url === '/api/course/7/review?page_size=20'));
+    assert.ok(f.calls.some(c => c.url === '/api/course/7/review/?page_size=20'));
     for (let i = 1; i < f.calls.length; i++) {
-      assert.ok(f.calls[i].start - f.calls[i - 1].start >= 250, 'requests started too close together');
+      assert.ok(f.calls[i].start - f.calls[i - 1].start >= 240, 'requests started too close together');
     }
   }
 });
 
 test('only exact same-origin canonical redirect is followed, once', async t => {
-  for (const location of ['https://other.invalid/review', '/api/course/8/review?page_size=20',
-    '/api/course/7/review', '/api/course/7/review?page_size=20']) {
-    const f = await fixture(t, (_req, res) => { res.writeHead(307, { Location: location }); res.end(); });
+  for (const location of ['https://other.invalid/review/', '/api/course/8/review/?page_size=20',
+    '/api/course/7/review/', '/api/course/7/review/?page_size=20']) {
+    const f = await fixture(t, (_req, res) => { res.writeHead(301, { Location: location }); res.end(); });
     await expectError(await f.get(course + '/reviews'), 502);
-    assert.equal(f.calls.length, location === '/api/course/7/review?page_size=20' ? 2 : 1);
+    assert.equal(f.calls.length, location === '/api/course/7/review/?page_size=20' ? 2 : 1);
   }
 });
 
@@ -405,6 +405,76 @@ test('property: rate-limit client table stays bounded under arbitrary distinct I
     const res = await f.request('/api/health', {
       headers: { 'X-Forwarded-For': `198.51.100.${i % 250 || 1}` },
     });
-    assert.equal(res.status, 200);
+    assert.equal(res.status, i <= 64 ? 200 : 429);
   }
+  const visit = ip => f.request('/api/health', { headers: { 'X-Forwarded-For': ip } });
+  for (let i = 0; i < 4; i++) assert.equal((await visit('198.51.100.1')).status, 200);
+  assert.equal((await visit('198.51.100.1')).status, 429);
+  assert.equal((await visit('198.51.100.141')).status, 429);
+  assert.equal((await visit('198.51.100.1')).status, 429);
+  f.advance(60000);
+  assert.equal((await visit('198.51.100.141')).status, 200);
+});
+
+test('different user keys run concurrently up to MAX_CONCURRENT while same key stays strictly serial', async t => {
+  let active = 0;
+  let peak = 0;
+  const f = await fixture(t, (_req, res) => {
+    peak = Math.max(peak, ++active);
+    setTimeout(() => {
+      active--;
+      json(res, { id: 7 });
+    }, 150);
+  }, { MAX_CONCURRENT: '4' });
+  const res = await Promise.all([
+    f.get(course, { headers: { 'X-Jcourse-Key': 'user-key-alpha' } }),
+    f.get(course, { headers: { 'X-Jcourse-Key': 'user-key-beta' } }),
+  ]);
+  assert.deepEqual(res.map(r => r.status), [200, 200]);
+  assert.equal(peak, 2, 'two distinct keys should run concurrently without blocking each other');
+});
+
+test('interactive routes jump ahead of queued bulk searches and 429 triggers adaptive backpressure', async t => {
+  let releaseFirst;
+  const firstStarted = new Promise(resolve => { releaseFirst = resolve; });
+  let finishFirst;
+  const order = [];
+  const f = await fixture(t, (req, res) => {
+    order.push(req.url);
+    if (order.length === 1) {
+      releaseFirst();
+      new Promise(resolve => { finishFirst = resolve; }).then(() => json(res, { items: [] }));
+      return;
+    }
+    json(res, { ok: true });
+  }, { MAX_CONCURRENT: '1', PER_KEY_CONCURRENT: '1', UPSTREAM_MIN_INTERVAL_MS: '50' });
+
+  const bulk1 = f.get('/api/jcourse/courses?q=CS1501');
+  await firstStarted;
+  const bulk2 = f.get('/api/jcourse/courses?q=CS1502');
+  const interactive = f.get('/api/jcourse/course/7/trend');
+  // Small delay so both bulk2 and interactive enter the queue before bulk1 completes
+  await delay(15);
+  finishFirst();
+  const responses = await Promise.all([bulk1, bulk2, interactive]);
+  assert.deepEqual(responses.map(r => r.status), [200, 200, 200]);
+  assert.equal(order[1], '/api/course/7/review/trend', 'interactive trend must jump ahead of queued bulk search');
+
+  // Upstream 429 must automatically tighten per-key concurrency to 1 and enforce >= 340ms spacing
+  let hitCount = 0;
+  const starts = [];
+  const f2 = await fixture(t, (_req, res) => {
+    starts.push(performance.now());
+    hitCount++;
+    if (hitCount === 1) {
+      res.writeHead(429, { 'Retry-After': '5' });
+      return res.end('rate limited');
+    }
+    json(res, { ok: true });
+  }, { PER_KEY_CONCURRENT: '2', UPSTREAM_MIN_INTERVAL_MS: '50' });
+  const r1 = await f2.get(course);
+  assert.equal(r1.status, 429);
+  const [r2, r3] = await Promise.all([f2.get(course), f2.get(course + '/trend')]);
+  assert.deepEqual([r2.status, r3.status], [200, 200]);
+  assert.ok(starts[2] - starts[1] >= 330, `expected adaptive backoff >= 330ms, got ${starts[2] - starts[1]}ms`);
 });

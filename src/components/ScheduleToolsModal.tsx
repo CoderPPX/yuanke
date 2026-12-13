@@ -151,9 +151,11 @@ export function ScheduleToolsModal({
   const [selectedCodes, setSelectedCodes] = React.useState<Set<string>>(new Set());
   const [prefs, setPrefs] = React.useState<AutoSchedulePreferences>({
     avoidEarly8: true,
+    avoidEvening: false,
     preferFreeHalfDay: true,
     preferHighScore: true,
     avoidLongStreak: true,
+    excludeUnknownTime: false,
   });
   const [result, setResult] = React.useState<AutoScheduleResult | null>(null);
   const [applyingPlanId, setApplyingPlanId] = React.useState<string | null>(null);
@@ -521,7 +523,7 @@ export function ScheduleToolsModal({
       const expected = Object.fromEntries(schedule.entries.map(e => [e.code, e.pickedJxbId]));
       await api.applySchedulePicks(watchlistId, schedule.termId, picks, expected, plan.hasUnknownTime);
       await onApplied();
-      onClose();
+      requestAnimationFrame(() => onClose());
     } catch (e) {
       setError(extractErrorMessage(e));
     } finally {
@@ -534,19 +536,25 @@ export function ScheduleToolsModal({
       asLink && !isTauriRuntime()
         ? `${window.location.origin}${window.location.pathname}#buddy=${myShareToken}`
         : myShareToken;
-    await copyTextSafe(content);
-    if (asLink) {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } else {
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
+    try {
+      setError(null);
+      await copyTextSafe(content);
+      if (asLink) {
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2000);
+      } else {
+        setCopiedCode(true);
+        setTimeout(() => setCopiedCode(false), 2000);
+      }
+    } catch (e) {
+      setError(extractErrorMessage(e));
     }
   };
 
   const handleParseBuddy = () => {
     const decoded = decodeBuddySchedule(buddyInput);
     if (!decoded) {
+      setBuddyData(null);
       setError("无法识别这段课表口令，请确认完整复制了以 YK1: 开头的内容。");
       return;
     }
@@ -649,6 +657,28 @@ export function ScheduleToolsModal({
                   className="min-w-[160px] flex-1"
                 />
               </div>
+
+              {initialSlotFilter &&
+                dayFilter === String(initialSlotFilter.day) &&
+                periodBand === periodToBand(initialSlotFilter.period) && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-accent-soft/60 px-2.5 py-1.5 text-[11.5px] text-secondary">
+                    <span>
+                      已按{" "}
+                      <strong className="font-medium text-foreground">
+                        {DAYS[initialSlotFilter.day]} ·{" "}
+                        {PERIOD_BANDS.find((b) => b.value === periodBand)?.label}
+                      </strong>
+                      （含第 {initialSlotFilter.period} 节）筛选，可随时切回全部时段。
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPeriodBand("")}
+                      className="shrink-0 font-medium text-accent hover:underline cursor-pointer"
+                    >
+                      看全天
+                    </button>
+                  </div>
+                )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-3">
@@ -840,14 +870,16 @@ export function ScheduleToolsModal({
                     <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
                       {[
                         { key: "avoidEarly8" as const, label: "尽量不要早八" },
+                        { key: "avoidEvening" as const, label: "尽量避开晚课" },
                         { key: "preferFreeHalfDay" as const, label: "尽量留空闲半天" },
                         { key: "preferHighScore" as const, label: "优先高分老师" },
                         { key: "avoidLongStreak" as const, label: "避免连上 4 节" },
+                        { key: "excludeUnknownTime" as const, label: "排除时间待定班次" },
                       ].map((opt) => (
                         <label key={opt.key} className="inline-flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={prefs[opt.key]}
+                            checked={Boolean(prefs[opt.key])}
                             onChange={(e) => {
                               setResult(null);
                               setPrefs((prev) => ({ ...prev, [opt.key]: e.target.checked }));
@@ -872,9 +904,13 @@ export function ScheduleToolsModal({
 
                 {result && result.status !== "found" && (
                   <div className="rounded-xl border border-warn/30 bg-warn-soft/40 p-4 text-xs text-warn">
-                    {result.status === "limited" ? "班次组合较多，这次还没找出合适的排法。可以先选定几门课的班次，再排其余课程。"
-                      : result.status === "unavailable" ? "请勾选本学期有开班的课程。"
-                      : "这些课程和想保留的班次无法全部错开。可以把已选班次也勾上重新排，或移除一门撞课的课程。"}
+                    {result.reason
+                      ? result.reason
+                      : result.status === "limited"
+                        ? "班次组合较多，这次还没找出合适的排法。可以先选定几门课的班次，再排其余课程。"
+                        : result.status === "unavailable"
+                          ? "请勾选本学期有开班的课程。"
+                          : "这些课程和想保留的班次无法全部错开。可以把已选班次也勾上重新排，或移除一门撞课的课程。"}
                   </div>
                 )}
 

@@ -3,6 +3,7 @@ import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { LazyOverlay, LazyRegion } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BookmarkCheck,
   Bot,
   Calendar,
   ChevronDown,
@@ -10,21 +11,32 @@ import {
   GitCompare,
   GraduationCap,
   List,
+  ListChecks,
+  ListOrdered,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Star,
   Trash2,
   Upload,
   Wand2,
+  X,
   XCircle,
 } from "lucide-react";
 import { api, isTauriRuntime } from "@/lib/tauri";
+import { computeReviewOverlapGroups } from "@/lib/planReview";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import { ratingRecoveryKey, type useWatchlistSchedule } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage, formatScore } from "@/lib/utils";
-import type { CourseItem, SyncProgressEvent, WatchlistCodeGroup } from "@/types/ipc";
+import type {
+  CourseItem,
+  SyncProgressEvent,
+  WatchlistCodeGroup,
+  WatchlistSummary,
+} from "@/types/ipc";
 import {
+  ActionTooltip,
   Badge,
   Button,
   Card,
@@ -43,6 +55,12 @@ const loadScheduleToolsModal = () =>
   import("@/components/ScheduleToolsModal").then(m => ({ default: m.ScheduleToolsModal }));
 const loadExportDialog = () =>
   import("@/components/ExportDialog").then(m => ({ default: m.ExportDialog }));
+const loadImportReviewModal = () =>
+  import("@/components/ImportReviewModal").then(m => ({ default: m.ImportReviewModal }));
+const loadTrialAuditModal = () =>
+  import("@/components/TrialAuditModal").then(m => ({ default: m.TrialAuditModal }));
+const loadRushListPanel = () =>
+  import("@/components/RushListPanel").then(m => ({ default: m.RushListPanel }));
 
 const WeeklyTimetable = React.lazy(() =>
   import("@/components/WeeklyTimetable").then(m => ({ default: m.WeeklyTimetable }))
@@ -50,32 +68,51 @@ const WeeklyTimetable = React.lazy(() =>
 const ImportWatchlistDialog = React.lazy(loadImportWatchlistDialog);
 const ScheduleToolsModal = React.lazy(loadScheduleToolsModal);
 const ExportDialog = React.lazy(loadExportDialog);
+const ImportReviewModal = React.lazy(loadImportReviewModal);
+const TrialAuditModal = React.lazy(loadTrialAuditModal);
+const RushListPanel = React.lazy(loadRushListPanel);
 
 export function WatchlistPage({
   catalogQuery,
   recovering,
   schedule,
   activeWatchlistId,
+  plans,
+  onSelectPlan,
   hasJcourseKey,
+  loadingRatingCode,
   syncProgress,
   onOpenCourse,
   onOpenTeacher,
+  onRequestCourseRating,
+  onRequestSyncWithKey,
   onCompareCourses,
   onOpenSettings,
   onGoSearch,
 }: ReturnType<typeof useWatchlistSchedule> & {
   activeWatchlistId: string | null;
+  plans: WatchlistSummary[];
+  onSelectPlan: (id: string) => void;
   hasJcourseKey: boolean;
+  loadingRatingCode?: string | null;
   syncProgress: SyncProgressEvent | null;
   onOpenCourse: (courseId: number) => void;
   onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onRequestCourseRating?: (code: string, teacherName: string, jxbId: string) => void;
+  onRequestSyncWithKey?: (codes: string[] | null, forceRefresh: boolean) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
   onOpenSettings: () => void;
   onGoSearch: () => void;
 }) {
   const queryClient = useQueryClient();
   const desktop = isTauriRuntime();
-  const [viewMode, setViewMode] = React.useState<"grid" | "list">("grid");
+  const [viewMode, setViewMode] = React.useState<"grid" | "list" | "rush">("grid");
+  const [onlyPicked, setOnlyPicked] = React.useState(false);
+  const [reviewOpen, setReviewOpen] = React.useState(false);
+  const [pendingAutoReviewTarget, setPendingAutoReviewTarget] = React.useState<string | null>(null);
+  const [importTip, setImportTip] = React.useState<{ count: number; groupName: string } | null>(null);
+  const [trialAuditOpen, setTrialAuditOpen] = React.useState(false);
+  const [returnToReviewAfterImport, setReturnToReviewAfterImport] = React.useState(false);
   const [filterText, setFilterText] = React.useState("");
   const [sortBy, setSortBy] = React.useState<"default" | "score" | "reviews" | "code">("default");
   const [onlyStarred, setOnlyStarred] = React.useState(false);
@@ -101,7 +138,19 @@ export function WatchlistPage({
   const [busySync, setBusySync] = React.useState(false);
 
   const syncRequest = React.useRef<AbortController | null>(null);
+  const lastLiveRefreshRef = React.useRef(0);
   React.useEffect(() => () => syncRequest.current?.abort(), [activeWatchlistId]);
+
+  // Stream newly synced ratings onto the timetable & list progressively instead of waiting for 100%.
+  React.useEffect(() => {
+    if (!syncProgress || syncProgress.status !== "running" || syncProgress.phase !== "codes") return;
+    if (syncProgress.current <= 0) return;
+    const now = Date.now();
+    if (now - lastLiveRefreshRef.current < 400) return;
+    lastLiveRefreshRef.current = now;
+    void queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
+    void queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
+  }, [syncProgress?.current, syncProgress?.status, syncProgress?.phase, queryClient]);
 
   // Auto-open buddy matcher when user opens a #buddy=YK1:... share link
   React.useEffect(() => {
@@ -124,7 +173,39 @@ export function WatchlistPage({
     setSelectedIds(new Set());
     setExpandedCodes({});
     setBanner(null);
+    setOnlyPicked(false);
+    setReviewOpen(false);
+    setPendingAutoReviewTarget(null);
+    setImportTip(null);
+    setTrialAuditOpen(false);
+    setReturnToReviewAfterImport(false);
   }, [activeWatchlistId]);
+
+  const overlapGroups = React.useMemo(
+    () => (schedule ? computeReviewOverlapGroups(schedule) : []),
+    [schedule]
+  );
+
+  React.useEffect(() => {
+    if (!pendingAutoReviewTarget || !schedule) return;
+    if (schedule.watchlistId !== pendingAutoReviewTarget || activeWatchlistId !== pendingAutoReviewTarget) {
+      return;
+    }
+    if (schedule.entries.length === 0) {
+      setPendingAutoReviewTarget(null);
+      return;
+    }
+    setPendingAutoReviewTarget(null);
+    if (overlapGroups.length > 0) {
+      setImportTip(null);
+      setReviewOpen(true);
+    } else {
+      setImportTip({
+        count: schedule.entries.length,
+        groupName: schedule.groupName || "",
+      });
+    }
+  }, [pendingAutoReviewTarget, schedule, activeWatchlistId, overlapGroups.length]);
 
   const detailQuery = useQuery({
     queryKey: ["watchlist-detail", activeWatchlistId],
@@ -223,15 +304,23 @@ export function WatchlistPage({
       queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }),
       queryClient.invalidateQueries({ queryKey: ["starred-courses"] }),
       queryClient.invalidateQueries({ queryKey: ["cache-stats"] }),
+      queryClient.invalidateQueries({ queryKey: ["rush-plan"] }),
+      queryClient.invalidateQueries({ queryKey: ["trial-snapshot"] }),
+      queryClient.invalidateQueries({ queryKey: ["lottery-audit"] }),
     ]);
   };
 
   const runSyncCodes = async (codes: string[] | null, forceRefresh: boolean) => {
     if (!activeWatchlistId) return;
     if (!hasJcourseKey) {
-      setShowKeyGuide(true);
+      if (onRequestSyncWithKey) {
+        onRequestSyncWithKey(codes, forceRefresh);
+      } else {
+        setShowKeyGuide(true);
+      }
       return;
     }
+    queryClient.removeQueries({ queryKey: [...ratingRecoveryKey, activeWatchlistId], exact: true });
     setBusySync(true);
     setBanner(null);
     try {
@@ -268,7 +357,11 @@ export function WatchlistPage({
   const runFetchReviews = async (courseIds: number[]) => {
     if (courseIds.length === 0) return;
     if (!hasJcourseKey) {
-      setShowKeyGuide(true);
+      if (onRequestSyncWithKey) {
+        onRequestSyncWithKey(null, false);
+      } else {
+        setShowKeyGuide(true);
+      }
       return;
     }
     setBusySync(true);
@@ -295,7 +388,10 @@ export function WatchlistPage({
   const handleToggleStar = async (courseId: number) => {
     try {
       await api.toggleStarCourse(courseId);
-      await refreshAll();
+      await Promise.all([
+        refreshAll(),
+        queryClient.invalidateQueries({ queryKey: ["course-detail", courseId] }),
+      ]);
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
     }
@@ -305,6 +401,26 @@ export function WatchlistPage({
     if (!activeWatchlistId || !schedule?.termId) return;
     try {
       await api.setWatchlistPick(activeWatchlistId, code, schedule.termId, jxbId);
+      // Keep Rush List #1 first choice synchronized whenever the user picks a class on the timetable
+      if (jxbId) {
+        try {
+          const rush = await api.getRushPlan(activeWatchlistId, schedule.termId);
+          const existing = rush.classRanks[code];
+          if (existing && existing[0] !== jxbId) {
+            await api.saveRushPlan({
+              ...rush,
+              classRanks: {
+                ...rush.classRanks,
+                [code]: [jxbId, ...existing.filter((id) => id !== jxbId)],
+              },
+              updatedAt: new Date().toISOString(),
+            });
+            await queryClient.invalidateQueries({ queryKey: ["rush-plan"] });
+          }
+        } catch {
+          // Non-fatal: RushListPanel also derives #1 from entry.pickedJxbId
+        }
+      }
       await queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
@@ -329,6 +445,23 @@ export function WatchlistPage({
     }
   };
 
+  const handleRemoveCodes = async (codes: string[]) => {
+    if (!activeWatchlistId || codes.length === 0) return;
+    try {
+      await api.removeCodesFromWatchlist(activeWatchlistId, codes, schedule?.termId ?? null);
+      const removedCodeSet = new Set(codes.map((c) => c.trim().toUpperCase()));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const [id, course] of allCoursesMap) {
+          if (removedCodeSet.has(course.code.trim().toUpperCase())) next.delete(id);
+        }
+        return next;
+      });
+      await refreshAll();
+    } catch (e) {
+      setBanner({ tone: "bad", text: extractErrorMessage(e) });
+    }
+  };
   const toggleGroupExpand = (code: string) => {
     setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
   };
@@ -362,111 +495,135 @@ export function WatchlistPage({
 
   return (
     <div className="space-y-4 pb-20">
-      {/* Responsive Toolbar */}
-      <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
-          {detail && detail.totalCodes > 0 ? (
+      {/* Responsive Toolbar — hidden when the plan is empty; lean single-row 4-action layout on md+ */}
+      {detail && detail.totalCodes > 0 && (
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
             <SegmentedControl
               value={viewMode}
-              onChange={setViewMode}
+              onChange={(next) => {
+                if (next === "rush") void loadRushListPanel();
+                setViewMode(next);
+              }}
               options={[
-                { value: "grid", label: "周课表", icon: Calendar },
-                { value: "list", label: "课程列表", icon: List },
+                { value: "grid", label: "周课表", tip: "直观排课、挑老师、看撞课", icon: Calendar },
+                { value: "list", label: "课程列表", tip: "按课程展开，横向看每位老师的评分", icon: List },
+                { value: "rush", label: "抢选清单", tip: "拖动排好 1、2、3 顺位备选，抢课时一键复制课号", icon: ListOrdered },
               ]}
             />
-          ) : (
-            <span className="text-xs text-muted">
-              {detail ? `${detail.name}` : "加载中…"}
-            </span>
-          )}
-          <Button
-            variant="primary"
-            size="sm"
-            className="xl:hidden shrink-0"
-            onMouseEnter={() => void loadImportWatchlistDialog()}
-            onFocus={() => void loadImportWatchlistDialog()}
-            onClick={() => openImportDialog("catalog")}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            导入课表
-          </Button>
-        </div>
+            <Button
+              variant="primary"
+              size="sm"
+              className="md:hidden shrink-0"
+              onMouseEnter={() => void loadImportWatchlistDialog()}
+              onFocus={() => void loadImportWatchlistDialog()}
+              onClick={() => openImportDialog("catalog")}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              导入课表
+            </Button>
+          </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2 xl:flex-nowrap xl:shrink-0">
-          <Button
-            variant="primary"
-            className="hidden xl:inline-flex shrink-0"
-            onMouseEnter={() => void loadImportWatchlistDialog()}
-            onFocus={() => void loadImportWatchlistDialog()}
-            onClick={() => openImportDialog("catalog")}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            导入课表
-          </Button>
-          <Button
-            variant="outline"
-            className="shrink-0"
-            onMouseEnter={() => void loadScheduleToolsModal()}
-            onFocus={() => void loadScheduleToolsModal()}
-            onClick={() => {
-              setToolsTab("smart_pick");
-              setToolsCategory("人文学科");
-              setToolsSlotFilter(null);
-              setToolsOpen(true);
-            }}
-          >
-            <Wand2 className="h-3.5 w-3.5 text-accent" />
-            选课助手
-          </Button>
-          <Button
-            variant="outline"
-            className="shrink-0"
-            onMouseEnter={() => void loadScheduleToolsModal()}
-            onFocus={() => void loadScheduleToolsModal()}
-            onClick={() => {
-              setToolsTab("smart_pick");
-              setToolsCategory("__PE__");
-              setToolsSlotFilter(null);
-              setToolsOpen(true);
-            }}
-          >
-            选体育课
-          </Button>
-          <Button
-            variant="outline"
-            className="shrink-0"
-            disabled={recovering || isSyncRunning || !detail || detail.totalCodes === 0}
-            onClick={() => runSyncCodes(null, false)}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", (isSyncRunning || recovering) && "animate-spin")} />
-            {recovering ? "恢复中…" : "同步评分"}
-          </Button>
-          <Button
-            variant="outline"
-            className="shrink-0"
-            disabled={allCourseIds.length === 0}
-            onMouseEnter={() => void loadExportDialog()}
-            onFocus={() => void loadExportDialog()}
-            onClick={() => {
-              setExportInitialTab("ai_pack");
-              setExportOpen(true);
-            }}
-          >
-            <Bot className="h-3.5 w-3.5 text-accent" />
-            AI 选课包
-          </Button>
-          <TimetableExportButtons
-            key={`${activeWatchlistId}-${schedule?.termId ?? ""}`}
-            plan={detail?.name || "选课方案"}
-            schedule={schedule ?? null}
-            canExportExcel={desktop ? allCourseIds.length > 0 : !!detail?.totalCodes}
-            onOpenExcel={() => {
-              setExportInitialTab("excel");
-              setExportOpen(true);
-            }}
-          />
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <ActionTooltip tip="按专业载入推荐课表，或粘贴课号补课" className="hidden md:inline-flex">
+              <Button
+                variant="primary"
+                size="sm"
+                className="shrink-0"
+                onMouseEnter={() => void loadImportWatchlistDialog()}
+                onFocus={() => void loadImportWatchlistDialog()}
+                onClick={() => openImportDialog("catalog")}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                导入课表
+              </Button>
+            </ActionTooltip>
+
+            <ActionTooltip tip="挑通识和体育、一键排课、找搭子共同空档">
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onMouseEnter={() => void loadScheduleToolsModal()}
+                onFocus={() => void loadScheduleToolsModal()}
+                onClick={() => {
+                  setToolsTab("smart_pick");
+                  setToolsCategory("人文学科");
+                  setToolsSlotFilter(null);
+                  setToolsOpen(true);
+                }}
+              >
+                <Wand2 className="h-3.5 w-3.5 text-accent" />
+                选课助手
+              </Button>
+            </ActionTooltip>
+
+            {overlapGroups.length > 0 && (
+              <ActionTooltip tip="集中筛掉时间撞在一起的课，一键只留想上的">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0 border-bad/40 bg-bad-soft/50 text-bad hover:border-bad/60 hover:bg-bad-soft"
+                  disabled={!schedule}
+                  onMouseEnter={() => void loadImportReviewModal()}
+                  onFocus={() => void loadImportReviewModal()}
+                  onClick={() => setReviewOpen(true)}
+                >
+                  <ListChecks className="h-3.5 w-3.5" />
+                  处理撞课（{overlapGroups.length}）
+                </Button>
+              </ActionTooltip>
+            )}
+
+            <ActionTooltip align="right" tip="海选前先留档，出结果后逐门对照；也能对比多套方案">
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={!schedule}
+                onMouseEnter={() => void loadTrialAuditModal()}
+                onFocus={() => void loadTrialAuditModal()}
+                onClick={() => setTrialAuditOpen(true)}
+              >
+                <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
+                海选 · 对比
+              </Button>
+            </ActionTooltip>
+
+            <TimetableExportButtons
+              key={`${activeWatchlistId}-${schedule?.termId ?? ""}`}
+              plan={detail.name || "选课方案"}
+              schedule={schedule ?? null}
+              onlyPicked={onlyPicked}
+              canExportExcel={desktop ? allCourseIds.length > 0 : !!detail.totalCodes}
+              onOpenExcel={() => {
+                setExportInitialTab("excel");
+                setExportOpen(true);
+              }}
+              canExportAiPack={allCourseIds.length > 0}
+              onOpenAiPack={() => {
+                setExportInitialTab("ai_pack");
+                setExportOpen(true);
+              }}
+            />
+
+            {hasJcourseKey && (
+              <ActionTooltip align="right" tip={recovering || isSyncRunning ? "正在同步最新评分…" : "重新拉取当前课表的最新评分"}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="重新拉取最新评分"
+                  className="h-7.5 w-7.5 shrink-0 border border-border bg-surface text-secondary hover:text-foreground"
+                  disabled={recovering || isSyncRunning}
+                  onClick={() => runSyncCodes(null, false)}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", (isSyncRunning || recovering) && "animate-spin")} />
+                </Button>
+              </ActionTooltip>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {showKeyGuide && !hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
 
@@ -477,11 +634,14 @@ export function WatchlistPage({
             <div className="flex items-center gap-2 font-medium text-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
               <span>
-                {syncProgress.phase === "codes" ? "正在获取老师评分" : "正在加载课程评价"}：
+                {syncProgress.phase === "codes" ? "实时同步评分中" : "正在加载课程评价"}：
                 <span className="font-mono text-accent">{syncProgress.label}</span>
               </span>
               <span className="font-mono text-muted">
                 {syncProgress.current} / {syncProgress.total}
+                {syncProgress.total > 0
+                  ? `（${Math.round((syncProgress.current / syncProgress.total) * 100)}%）`
+                  : ""}
               </span>
             </div>
             <Button variant="danger" size="sm" onClick={() => api.cancelSync(syncProgress.jobId)}>
@@ -534,91 +694,115 @@ export function WatchlistPage({
         </div>
       )}
 
-      {/* Welcome Empty State */}
+      {/* Zero-conflict post-import 1-line tip bar */}
+      {importTip && detail && detail.totalCodes > 0 && viewMode === "grid" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/45 px-3.5 py-2 text-xs text-foreground">
+          <span>
+            已载入 <strong>{importTip.count}</strong> 门课
+            {importTip.groupName ? `（${importTip.groupName}）` : ""}
+            ，对照教务推荐课表：点多出的课可直接移出，漏课点右侧补课。
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => openImportDialog("paste")}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              补课
+            </Button>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setImportTip(null)}
+              className="rounded-md p-1 text-muted hover:bg-surface hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Welcome Empty State — one obvious primary action + clean secondary entries */}
       {detail && detail.totalCodes === 0 && (
-        <Card className="mx-auto mt-6 max-w-2xl p-8 view-enter">
+        <Card className="mx-auto mt-10 max-w-xl p-7 sm:p-9 view-enter">
           <div className="text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
               <GraduationCap className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-base font-semibold text-foreground">
-              欢迎使用源课，先导入你的本学期课表
+              先导入这学期的课表
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted">
-              选好专业，把本学期的课程加入课表。
+              选好专业即可把推荐课排上表，随时挑老师、查撞课。
             </p>
           </div>
 
-          <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className="mt-6 space-y-3">
             <button
               type="button"
               onClick={() => openImportDialog("catalog", true)}
-              className="group relative flex flex-col items-start gap-1 rounded-xl border border-accent/40 bg-accent-soft/45 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent hover:bg-accent-soft/75 cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
+              className="group flex w-full items-center justify-between gap-4 rounded-xl bg-accent px-5 py-4 text-left text-white shadow-sm transition-[filter,transform] duration-150 hover:-translate-y-0.5 hover:brightness-105 cursor-pointer"
             >
-              <div className="flex w-full items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-accent">
-                  <GraduationCap className="h-4 w-4" />
-                  按专业一键载入（推荐）
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15">
+                  <GraduationCap className="h-5 w-5" />
                 </div>
-                <span className="font-mono text-[10px] font-semibold text-accent/60">01</span>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">按专业一键载入（推荐）</div>
+                  <div className="mt-0.5 text-xs text-white/80">
+                    选好学院与专业，自动拉入本学期推荐课表
+                  </div>
+                </div>
               </div>
-              <p className="text-[11.5px] leading-relaxed text-secondary">
-                选择你的学院与专业，查看本学期的推荐课表
-              </p>
+              <ChevronRight className="h-4 w-4 shrink-0 text-white/80 transition-transform duration-150 group-hover:translate-x-0.5" />
             </button>
 
-            {desktop && (
+            <div className={cn("grid grid-cols-1 gap-2.5", desktop ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+              {desktop && (
+                <button
+                  type="button"
+                  onClick={() => openImportDialog("jw")}
+                  className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/45 p-3.5 text-left transition-[background-color,border-color] duration-150 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <Upload className="h-3.5 w-3.5 text-accent" />
+                    从教务系统读取
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    内置窗口一键读取已选课表
+                  </p>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => openImportDialog("jw")}
-                className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+                onClick={() => openImportDialog("paste")}
+                className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/45 p-3.5 text-left transition-[background-color,border-color] duration-150 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
               >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <Upload className="h-4 w-4 text-accent" />
-                    从交大教务系统读取
-                  </div>
-                  <span className="font-mono text-[10px] font-semibold text-muted/60">02</span>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <List className="h-3.5 w-3.5 text-accent" />
+                  {desktop ? "粘贴课号 / 导入文件" : "粘贴课号"}
                 </div>
-                <p className="text-[11.5px] leading-relaxed text-muted">
-                  在内置教务窗口中打开已选或推荐课表，一键读取全部课号
+                <p className="text-[11px] leading-relaxed text-muted">
+                  {desktop ? "粘贴课表文字或 .xlsx / .csv" : "粘贴课号或整段课表文字"}
                 </p>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => openImportDialog("paste")}
-              className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
-            >
-              <div className="flex w-full items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <List className="h-4 w-4 text-accent" />
-                  {desktop ? "粘贴课表文本 / 导入文件" : "粘贴课号"}
+              <button
+                type="button"
+                onClick={onGoSearch}
+                className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/45 p-3.5 text-left transition-[background-color,border-color] duration-150 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Search className="h-3.5 w-3.5 text-accent" />
+                  浏览全校开课
                 </div>
-                <span className="font-mono text-[10px] font-semibold text-muted/60">{desktop ? "03" : "02"}</span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-muted">
-                {desktop ? "直接粘贴整段课表文字，或导入教务导出的 .xlsx / .csv 文件" : "粘贴课号或包含课号的课表文本"}
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={onGoSearch}
-              className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
-            >
-              <div className="flex w-full items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <Search className="h-4 w-4 text-accent" />
-                  浏览全校开课与自由检索
-                </div>
-                <span className="font-mono text-[10px] font-semibold text-muted/60">{desktop ? "04" : "03"}</span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-muted">
-                按课号、课名、院系或教师搜索全校课程并逐门加入方案
-              </p>
-            </button>
+                <p className="text-[11px] leading-relaxed text-muted">
+                  按课名、院系或老师搜课加入
+                </p>
+              </button>
+            </div>
           </div>
         </Card>
       )}
@@ -631,10 +815,15 @@ export function WatchlistPage({
               <WeeklyTimetable
                 key={detail.id}
                 schedule={schedule}
+                hasJcourseKey={hasJcourseKey}
+                loadingRatingCode={loadingRatingCode}
+                onlyPicked={onlyPicked}
+                onToggleOnlyPicked={() => setOnlyPicked((v) => !v)}
                 onPickClass={handlePickClass}
                 onToggleStar={handleToggleStar}
                 onOpenCourse={onOpenCourse}
                 onOpenTeacher={onOpenTeacher}
+                onRequestRating={onRequestCourseRating}
                 onBrowseSlot={(day, period) => {
                   setToolsTab("smart_pick");
                   setToolsCategory("");
@@ -643,6 +832,7 @@ export function WatchlistPage({
                 }}
                 onCompareCourses={onCompareCourses}
                 onRemoveCode={(code) => handleRemoveCode(code)}
+                onRemoveCodes={handleRemoveCodes}
               />
             </LazyRegion>
           ) : (
@@ -1029,9 +1219,33 @@ export function WatchlistPage({
         </div>
       )}
 
+      {/* VIEW 3: Rush List Battle HUD */}
+      {detail && detail.totalCodes > 0 && viewMode === "rush" && (
+        <div key="view-rush" className="view-enter">
+          {schedule ? (
+            <LazyRegion fallback={<p role="status" className="text-sm text-muted">正在打开抢选清单…</p>}>
+              <RushListPanel
+                schedule={schedule}
+                hasJcourseKey={hasJcourseKey}
+                loadingRatingCode={loadingRatingCode}
+                onPickClass={handlePickClass}
+                onOpenCourse={onOpenCourse}
+                onOpenTeacher={onOpenTeacher}
+                onRequestRating={onRequestCourseRating}
+              />
+            </LazyRegion>
+          ) : (
+            <Card className="flex h-56 items-center justify-center gap-2 text-xs text-muted">
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
+              正在加载抢选清单…
+            </Card>
+          )}
+        </div>
+      )}
+
       {/* Floating selection bar */}
       {selectedCourses.length > 0 && (
-        <div className="view-enter fixed bottom-18 md:bottom-5 left-1/2 z-35 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 md:gap-2 rounded-2xl border border-border bg-surface px-3 md:px-4 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.2)]">
+        <div className="view-enter fixed bottom-20 lg:bottom-5 left-1/2 z-35 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 md:gap-2 rounded-2xl border border-border bg-surface px-3 md:px-4 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.2)]">
           <span className="text-xs font-medium text-foreground whitespace-nowrap">
             已选 {selectedCourseCodeCount} 门课 · {selectedCourses.length} 条记录
           </span>
@@ -1082,6 +1296,10 @@ export function WatchlistPage({
                 onClose={() => {
                   setImportOpen(false);
                   setIsOnboardingImport(false);
+                  if (returnToReviewAfterImport) {
+                    setReturnToReviewAfterImport(false);
+                    setReviewOpen(true);
+                  }
                 }}
                 watchlistId={activeWatchlistId}
                 watchlistName={detail.name}
@@ -1089,12 +1307,60 @@ export function WatchlistPage({
                 initialTab={importInitialTab}
                 isOnboarding={isOnboardingImport}
                 hasJcourseKey={hasJcourseKey}
-                onImported={async (addedCodes, autoSync) => {
-                  // The import dialog already lets the student choose whether to fetch ratings.
-                  queryClient.setQueryData([...ratingRecoveryKey, activeWatchlistId], true);
+                onImported={async (addedCodes, autoSync, source) => {
+                  const importedWatchlistId = activeWatchlistId;
+                  setImportTip(null);
+                  // Only suppress automatic rating recovery when the user explicitly opted out.
+                  if (!autoSync) {
+                    queryClient.setQueryData([...ratingRecoveryKey, importedWatchlistId], true);
+                  } else {
+                    queryClient.removeQueries({
+                      queryKey: [...ratingRecoveryKey, importedWatchlistId],
+                      exact: true,
+                    });
+                  }
                   await refreshAll();
                   if (hasJcourseKey && autoSync && addedCodes.length > 0) {
                     runSyncCodes(addedCodes, false);
+                  }
+                  if (source === "catalog" && addedCodes.length > 0) {
+                    setPendingAutoReviewTarget(importedWatchlistId);
+                  }
+                }}
+              />
+            </LazyOverlay>
+          )}
+          {reviewOpen && (
+            <LazyOverlay>
+              <ImportReviewModal
+                open
+                schedule={schedule ?? null}
+                onClose={() => setReviewOpen(false)}
+                onAddCourse={() => {
+                  setReviewOpen(false);
+                  setReturnToReviewAfterImport(true);
+                  openImportDialog("paste");
+                }}
+                onCompleted={refreshAll}
+              />
+            </LazyOverlay>
+          )}
+          {trialAuditOpen && (
+            <LazyOverlay>
+              <TrialAuditModal
+                open
+                schedule={schedule ?? null}
+                plans={plans}
+                onClose={() => setTrialAuditOpen(false)}
+                onOpenPlan={(id) => {
+                  setTrialAuditOpen(false);
+                  onSelectPlan(id);
+                }}
+                onApplied={async (switchToRush) => {
+                  await refreshAll();
+                  if (switchToRush) {
+                    setTrialAuditOpen(false);
+                    setViewMode("rush");
                   }
                 }}
               />

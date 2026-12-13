@@ -4,6 +4,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import type {
+  TrialSnapshot, LotteryAuditState, RushPlanState, LotteryAuditOptions, LotteryAuditResult,
   AiChatPackResult,
   AiChunkEvent,
   AiConfigView,
@@ -17,6 +18,7 @@ import type {
   CatalogSemester,
   CatalogSyncResult,
   CourseDetailPayload,
+  CourseReviewsPage,
   ExportResult,
   ImportJCourseResult,
   JwExtractedEvent,
@@ -99,6 +101,26 @@ const tauriApi = {
     invoke<WatchlistDetail>("add_codes_to_watchlist", { watchlistId, codes }),
   removeCodeFromWatchlist: (watchlistId: string, code: string) =>
     invoke<WatchlistDetail>("remove_code_from_watchlist", { watchlistId, code }),
+  removeCodesFromWatchlist: (watchlistId: string, codes: string[], expectedTermId?: string | null) =>
+    invoke<WatchlistDetail>("remove_codes_from_watchlist", { watchlistId, codes, expectedTermId }),
+  duplicateWatchlist: (sourceId: string, name: string) =>
+    invoke<WatchlistSummary>("duplicate_watchlist", { sourceId, name }),
+  saveTrialSnapshot: (watchlistId: string, overwrite?: boolean) =>
+    invoke<TrialSnapshot>("save_trial_snapshot", { watchlistId, overwrite }),
+  getTrialSnapshot: (watchlistId: string) =>
+    invoke<TrialSnapshot | null>("get_trial_snapshot", { watchlistId }),
+  deleteTrialSnapshot: (watchlistId: string) =>
+    invoke<void>("delete_trial_snapshot", { watchlistId }),
+  getLotteryAudit: (watchlistId: string) =>
+    invoke<LotteryAuditState | null>("get_lottery_audit", { watchlistId }),
+  saveLotteryAudit: (state: LotteryAuditState) =>
+    invoke<LotteryAuditState>("save_lottery_audit", { state }),
+  applyLotteryAuditToPlan: (watchlistId: string, options?: LotteryAuditOptions) =>
+    invoke<LotteryAuditResult>("apply_lottery_audit_to_plan", { watchlistId, options }),
+  getRushPlan: (watchlistId: string, termId?: string | null) =>
+    invoke<RushPlanState>("get_rush_plan", { watchlistId, termId }),
+  saveRushPlan: (state: RushPlanState) =>
+    invoke<RushPlanState>("save_rush_plan", { state }),
   getWatchlistDetail: (watchlistId: string) =>
     invoke<WatchlistDetail>("get_watchlist_detail", { watchlistId }),
   importFromJcourseList: (watchlistId: string, source: "enrolled" | "followed") =>
@@ -112,6 +134,8 @@ const tauriApi = {
   cancelSync: (_jobId?: string) => invoke<void>("cancel_sync"),
 
   // Detail & on-demand search
+  loadCourseReviewsPage: (courseId: number, page = 1, orderBy = "like_count", _signal?: AbortSignal) =>
+    invoke<CourseReviewsPage>("load_course_reviews_page", { courseId, page, orderBy }),
   getCourseDetail: (courseId: number, forceRefresh = false, _signal?: AbortSignal) =>
     invoke<CourseDetailPayload>("get_course_detail", { courseId, forceRefresh }),
   searchCourses: (params: {
@@ -204,8 +228,8 @@ const tauriApi = {
   applySchedulePicks: (watchlistId: string, termId: string, picks: Record<string, string>,
     expected: Record<string, string | null>, allowUnknown: boolean) =>
     invoke<void>("apply_schedule_picks", { watchlistId, termId, picks, expected, allowUnknown }),
-  setWatchlistPick: (watchlistId: string, code: string, termId: string, jxbId: string | null) =>
-    invoke<void>("set_watchlist_pick", { watchlistId, code, termId, jxbId }),
+  setWatchlistPick: (watchlistId: string, code: string, termId: string, jxbId: string | null, expectedPick?: string | null) =>
+    invoke<void>("set_watchlist_pick", { watchlistId, code, termId, jxbId, expectedPick: expectedPick === null ? "" : expectedPick }),
   openJwImportWindow: (url?: string | null) =>
     invoke<void>("open_jw_import_window", { url: url ?? null }),
   readJwImportWindow: () => invoke<void>("read_jw_import_window"),
@@ -262,9 +286,13 @@ export async function copyTextSafe(text: string): Promise<void> {
     area.style.top = "-9999px";
     area.style.opacity = "0";
     document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
+    let ok = false;
+    try {
+      area.select();
+      ok = document.execCommand("copy");
+    } finally {
+      area.remove();
+    }
     if (!ok) throw new Error("无法复制到剪贴板，请手动复制。");
   }
 }

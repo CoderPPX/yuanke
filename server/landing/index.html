@@ -13,7 +13,7 @@
       color-scheme: light dark;
       --paper: #f6f4f1;
       --surface: #fffefb;
-      --surface-elev: rgba(255, 254, 251, .92);
+      --surface-elev: rgba(255, 254, 251, .95);
       --surface-soft: #f0ece5;
       --surface-well: #eae4dc;
       --ink: #1e1b18;
@@ -29,7 +29,9 @@
       --accent-btn-hover: #981528;
       --hero-em: linear-gradient(122deg, #b81d33 0%, #d44b60 48%, #566796 100%);
       --accent-soft: rgba(184, 29, 51, .095);
-      --accent-line: rgba(184, 29, 51, .28);
+      --accent-fill-start: rgba(184, 29, 51, .045);
+      --accent-fill-end: rgba(184, 29, 51, .135);
+      --accent-line: rgba(184, 29, 51, .26);
       --ok: #2b6b5d;
       --ok-soft: rgba(43, 107, 93, .115);
       --bad: #c4273b;
@@ -51,7 +53,7 @@
       :root {
         --paper: #141312;
         --surface: #1e1c1a;
-        --surface-elev: rgba(31, 29, 27, .94);
+        --surface-elev: rgba(31, 29, 27, .96);
         --surface-soft: #272422;
         --surface-well: #2e2a27;
         --ink: #f5f0ea;
@@ -67,6 +69,8 @@
         --accent-btn-hover: #c42c42;
         --hero-em: linear-gradient(122deg, #f2687b 0%, #e35269 52%, #92a4d6 100%);
         --accent-soft: rgba(222, 74, 96, .16);
+        --accent-fill-start: rgba(222, 74, 96, .08);
+        --accent-fill-end: rgba(222, 74, 96, .22);
         --accent-line: rgba(222, 74, 96, .34);
         --ok: #68bfa9;
         --ok-soft: rgba(104, 191, 169, .15);
@@ -138,7 +142,7 @@
     .hero-grid {
       position: absolute;
       inset: 0;
-      height: 54rem;
+      height: 56rem;
       pointer-events: none;
       z-index: -1;
       background-image:
@@ -234,8 +238,40 @@
 
     /* Hero */
     .hero {
-      padding: clamp(2rem, 5vh, 3.4rem) 0 clamp(1.5rem, 3.4vh, 2.2rem);
+      padding: clamp(1.75rem, 4.4vh, 3rem) 0 clamp(1.5rem, 3.4vh, 2.2rem);
       text-align: center;
+    }
+    .sjtu-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: .46rem;
+      margin-bottom: 1.05rem;
+      padding: .3rem .78rem .3rem .62rem;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--accent-line);
+      box-shadow: 0 4px 14px -6px rgba(184, 29, 51, .16), inset 0 1px 0 var(--rim-top);
+      font-size: .75rem;
+      font-weight: 560;
+      color: var(--secondary);
+      letter-spacing: .01em;
+      animation: heroIn .72s var(--spring) both;
+    }
+    .sjtu-dot {
+      width: .44rem;
+      height: .44rem;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+      flex-shrink: 0;
+    }
+    .sjtu-badge b {
+      color: var(--accent);
+      font-weight: 700;
+      letter-spacing: .04em;
+    }
+    .sjtu-sep {
+      opacity: .38;
     }
     .hero h1 {
       margin: 0;
@@ -243,7 +279,7 @@
       font-weight: 730;
       line-height: 1.08;
       letter-spacing: -.044em;
-      animation: heroIn .78s var(--spring) both;
+      animation: heroIn .78s var(--spring) .05s both;
     }
     .hero h1 em {
       font-style: normal;
@@ -253,21 +289,21 @@
       color: transparent;
     }
     .hero p {
-      margin: 1rem auto 0;
-      max-width: 37em;
-      font-size: clamp(.94rem, 2.1vw, 1.08rem);
+      margin: .96rem auto 0;
+      max-width: 39em;
+      font-size: clamp(.94rem, 2.1vw, 1.06rem);
       line-height: 1.74;
       color: var(--secondary);
       text-wrap: balance;
-      animation: heroIn .78s var(--spring) .08s both;
+      animation: heroIn .78s var(--spring) .11s both;
     }
     .hero-actions {
-      margin-top: 1.55rem;
+      margin-top: 1.5rem;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: .75rem;
-      animation: heroIn .78s var(--spring) .15s both;
+      animation: heroIn .78s var(--spring) .17s both;
     }
 
     .btn {
@@ -338,86 +374,101 @@
       to { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
-    /* 3-Act Stage */
+    /* 4-Act Stage */
     .stage-section {
       padding-bottom: clamp(3rem, 7vh, 5.2rem);
       animation: heroIn .88s var(--spring) .24s both;
     }
 
-    /* Cohesive segmented pill dock */
+    /* Cohesive sliding ceramic pill dock with seamless liquid silk progress fill (zero bottom bar!) */
     .act-tabs-wrap {
       display: flex;
       justify-content: center;
       margin-bottom: 1.15rem;
     }
     .act-tabs {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: .32rem;
+      gap: .24rem;
       padding: .3rem;
       border-radius: 999px;
-      background: color-mix(in srgb, var(--surface-soft) 84%, transparent);
+      background: color-mix(in srgb, var(--surface-soft) 86%, transparent);
       border: 1px solid var(--rule);
-      box-shadow: inset 0 1px 2px rgba(30, 27, 24, .04);
-      flex-wrap: wrap;
+      box-shadow: inset 0 1px 2px rgba(30, 27, 24, .045);
+      max-width: 100%;
+    }
+    .act-slider {
+      position: absolute;
+      top: .3rem;
+      left: 0;
+      height: calc(100% - .6rem);
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--rule-strong);
+      box-shadow: 0 4px 12px -4px rgba(30, 27, 24, .12), inset 0 1px 0 var(--rim-top);
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0;
+      transform: translate3d(0, 0, 0);
+      transition:
+        transform .44s var(--spring),
+        width .44s var(--spring),
+        opacity .2s ease;
+    }
+    .act-slider.is-ready { opacity: 1; }
+    .act-slider-fill {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent-fill-start) 0%, var(--accent-fill-end) 100%);
+      transform-origin: left center;
+      transform: scaleX(0);
+      will-change: transform;
+    }
+    .act-slider-fill.is-running {
+      animation: liquidFill var(--act-ms, 4800ms) linear forwards;
+    }
+    .stage-section.is-paused .act-slider-fill { animation-play-state: paused; }
+    @keyframes liquidFill {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
     }
     .act-pill {
       position: relative;
-      overflow: hidden;
+      z-index: 1;
       appearance: none;
       border: 1px solid transparent;
       background: transparent;
       color: var(--muted);
       font: inherit;
       font-size: .79rem;
-      font-weight: 540;
-      padding: .44rem .88rem;
+      font-weight: 550;
+      padding: .46rem .92rem;
       border-radius: 999px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       gap: .4rem;
-      transition: color .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .22s ease;
+      white-space: nowrap;
+      transition: color .22s ease;
     }
     .act-pill[aria-pressed="true"] {
       color: var(--ink);
-      border-color: var(--rule-strong);
-      background: var(--surface);
-      box-shadow: 0 4px 12px -4px rgba(30, 27, 24, .12), inset 0 1px 0 var(--rim-top);
     }
     .act-num {
       font-size: .64rem;
-      font-weight: 680;
+      font-weight: 700;
       font-variant-numeric: tabular-nums;
-      opacity: .56;
+      opacity: .55;
       letter-spacing: .02em;
-      transition: color .2s ease, opacity .2s ease;
+      transition: color .22s ease, opacity .22s ease;
     }
     .act-pill[aria-pressed="true"] .act-num {
       color: var(--accent);
       opacity: 1;
-    }
-    .act-pill .bar {
-      position: absolute;
-      left: .65rem;
-      right: .65rem;
-      bottom: 0;
-      height: 2px;
-      border-radius: 2px;
-      background: var(--accent);
-      transform-origin: left center;
-      transform: scaleX(0);
-      opacity: 0;
-    }
-    .act-pill[aria-pressed="true"] .bar {
-      opacity: .88;
-      animation: fillBar var(--act-ms, 4600ms) linear forwards;
-    }
-    .stage-section.is-paused .act-pill .bar { animation-play-state: paused; }
-    @keyframes fillBar {
-      from { transform: scaleX(0); }
-      to { transform: scaleX(1); }
     }
 
     /* Stage shell: ceramic/obsidian hardware feel, ZERO backdrop-filter, smooth reactive ambient plinth */
@@ -479,6 +530,19 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .win-sjtu {
+      display: inline-flex;
+      align-items: center;
+      padding: .08rem .42rem;
+      border-radius: .4rem;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: .64rem;
+      font-weight: 700;
+      letter-spacing: .04em;
+      margin-right: .35rem;
+      vertical-align: 1px;
     }
     .status-chip {
       display: inline-flex;
@@ -543,7 +607,7 @@
       border: 1px solid color-mix(in srgb, var(--rule) 82%, transparent);
     }
 
-    /* Destination guide slot on Thu 1-2 during Act 1a -> 1b */
+    /* Destination guide slot on Thu 1-2 during Act 4a -> 4b */
     .dest-guide {
       position: absolute;
       left: calc(3 * ((100% - 4 * .45rem) / 5 + .45rem));
@@ -558,7 +622,7 @@
       transition: opacity .35s ease, transform .4s var(--spring);
       z-index: 1;
     }
-    .stage-window[data-phase="1a"] .dest-guide {
+    .stage-window[data-phase="4a"] .dest-guide {
       opacity: .68;
       transform: scale(1);
     }
@@ -574,7 +638,7 @@
       width: calc((100% - 4 * .45rem) / 5);
       height: calc(2 * 3.68rem + .45rem);
       border-radius: .74rem;
-      padding: .6rem .66rem;
+      padding: .58rem .64rem;
       color: #fff;
       display: flex;
       flex-direction: column;
@@ -591,7 +655,7 @@
       border: 1px solid rgba(255, 255, 255, .15);
       pointer-events: none;
     }
-    /* Compositor-only ring layer (opacity + scale ONLY — ZERO box-shadow animation repaints!) */
+    /* Compositor-only ring layer */
     .c-card::before {
       content: "";
       position: absolute;
@@ -617,8 +681,8 @@
       text-overflow: ellipsis;
     }
     .c-card .meta {
-      font-size: .67rem;
-      opacity: .84;
+      font-size: .66rem;
+      opacity: .86;
       margin-top: .14rem;
       white-space: nowrap;
       overflow: hidden;
@@ -629,8 +693,14 @@
       align-items: center;
       justify-content: space-between;
       gap: .25rem;
-      font-size: .65rem;
+      font-size: .64rem;
       opacity: .92;
+    }
+    .c-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: .6rem;
+      opacity: .86;
+      letter-spacing: .01em;
     }
     .score-pill {
       padding: .1rem .36rem;
@@ -638,6 +708,7 @@
       background: rgba(255, 255, 255, .2);
       font-weight: 650;
       font-variant-numeric: tabular-nums;
+      transition: background-color .28s ease;
     }
 
     .pos-c0-r0 { left: 0; top: 0; }
@@ -657,56 +728,7 @@
     .bg-plum { background: var(--m-plum); }
     .bg-slate { background: var(--m-slate); }
 
-    /* ACT 1: Conflict -> Smooth spring glide Tue(col1) -> Thu(col3), 100% compositor thread */
-    .c-mover {
-      left: calc(1 * ((100% - 4 * .45rem) / 5 + .45rem));
-      top: 0;
-      z-index: 3;
-      transform: translate3d(6px, 6px, 0) scale(.97);
-      will-change: transform;
-    }
-    .stage-window[data-phase="1a"] .c-conflict-base::before,
-    .stage-window[data-phase="1a"] .c-mover::before {
-      border-color: var(--bad);
-      box-shadow: 0 0 18px rgba(196, 39, 59, .45);
-      animation: ringPulse 1.05s ease-in-out infinite;
-    }
-    .stage-window[data-phase="1b"] .c-mover {
-      z-index: 5;
-    }
-    .stage-window[data-phase="1b"] .c-mover::before {
-      border-color: var(--ok);
-      box-shadow: 0 0 16px rgba(43, 107, 93, .42);
-      opacity: 1;
-      transform: scale(1);
-    }
-    .stage-window:not([data-phase="1a"]) .c-mover {
-      transform: translate3d(calc(200% + 2 * .45rem), 0, 0) scale(1);
-    }
-    @keyframes ringPulse {
-      0%, 100% { opacity: .62; transform: scale(1); }
-      50% { opacity: 1; transform: scale(1.03); }
-    }
-
-    .conflict-tag, .ok-tag {
-      position: absolute;
-      top: .38rem;
-      right: .38rem;
-      font-size: .61rem;
-      font-weight: 680;
-      padding: .1rem .38rem;
-      border-radius: 999px;
-      color: #fff;
-      opacity: 0;
-      transform: scale(.82);
-      transition: opacity .24s ease, transform .3s var(--spring);
-    }
-    .conflict-tag { background: #c4273b; }
-    .ok-tag { background: #266b5c; }
-    .stage-window[data-phase="1a"] .conflict-tag { opacity: 1; transform: scale(1); }
-    .stage-window[data-phase="1b"] .ok-tag { opacity: 1; transform: scale(1); transition-delay: .35s; }
-
-    /* ACT 2: Empty slot ripple -> Gen-Ed picker -> Course blooms in */
+    /* ACT 1: Empty slot ripple -> Gen-Ed picker -> Course blooms into Wed 6-7 */
     .empty-beacon {
       position: absolute;
       left: calc(2 * ((100% - 4 * .45rem) / 5 + .45rem));
@@ -737,12 +759,12 @@
       border: 2px solid var(--accent);
       opacity: 0;
     }
-    .stage-window[data-phase="2a"] .empty-beacon,
-    .stage-window[data-phase="2b"] .empty-beacon {
+    .stage-window[data-phase="1a"] .empty-beacon,
+    .stage-window[data-phase="1b"] .empty-beacon {
       opacity: 1;
       transform: scale(1);
     }
-    .stage-window[data-phase="2a"] .empty-beacon::before {
+    .stage-window[data-phase="1a"] .empty-beacon::before {
       animation: rippleOut 1.4s ease-out infinite;
     }
     .stage-section.is-paused .empty-beacon::before,
@@ -757,25 +779,29 @@
       opacity: 0;
       transform: scale(.86) translate3d(0, 10px, 0);
     }
-    .stage-window[data-phase="2c"] .c-gened,
+    .stage-window[data-phase="1c"] .c-gened,
+    .stage-window[data-phase="2a"] .c-gened,
+    .stage-window[data-phase="2b"] .c-gened,
     .stage-window[data-phase="3a"] .c-gened,
-    .stage-window[data-phase="3b"] .c-gened {
+    .stage-window[data-phase="3b"] .c-gened,
+    .stage-window[data-phase="4a"] .c-gened,
+    .stage-window[data-phase="4b"] .c-gened {
       opacity: 1;
       transform: scale(1) translate3d(0, 0, 0);
     }
-    .stage-window[data-phase="2c"] .c-gened::before {
+    .stage-window[data-phase="1c"] .c-gened::before {
       border-color: rgba(255, 255, 255, .55);
       opacity: .75;
       transform: scale(1);
     }
 
-    /* Floating Gen-Ed Picker Card (Act 2b) — crisp solid ceramic surface, zero nested backdrop-filter */
+    /* Floating Gen-Ed Picker Card (Act 1b) */
     .float-gened {
       position: absolute;
       z-index: 8;
       right: 1.1rem;
       bottom: 1.05rem;
-      width: min(17.8rem, calc(100% - 2.2rem));
+      width: min(18.2rem, calc(100% - 2.2rem));
       border-radius: 1rem;
       background: var(--surface-elev);
       border: 1px solid var(--rule-strong);
@@ -786,7 +812,7 @@
       pointer-events: none;
       transition: opacity .36s ease, transform .52s var(--spring);
     }
-    .stage-window[data-phase="2b"] .float-gened {
+    .stage-window[data-phase="1b"] .float-gened {
       opacity: 1;
       transform: translate3d(0, 0, 0) scale(1);
     }
@@ -821,7 +847,7 @@
       transform: translate3d(0, 6px, 0);
       transition: opacity .32s ease var(--id, 0s), transform .4s var(--spring) var(--id, 0s);
     }
-    .stage-window[data-phase="2b"] .gened-item {
+    .stage-window[data-phase="1b"] .gened-item {
       opacity: 1;
       transform: translate3d(0, 0, 0);
     }
@@ -842,24 +868,24 @@
       flex-shrink: 0;
     }
 
-    /* ACT 3: Pure compositor depth-of-field (NO filter:saturate!) + slide-in Trend Card */
-    .stage-window[data-phase="3a"] .c-card:not(.c-focus):not(.c-mover),
-    .stage-window[data-phase="3b"] .c-card:not(.c-focus):not(.c-mover) {
+    /* ACT 2: Focus depth-of-field + slide-in Course Detail & Trend Card */
+    .stage-window[data-phase="2a"] .c-card:not(.c-focus):not(.c-mover),
+    .stage-window[data-phase="2b"] .c-card:not(.c-focus):not(.c-mover) {
       opacity: .32;
       transform: scale(.985);
     }
-    .stage-window[data-phase="3a"] .c-card.c-mover,
-    .stage-window[data-phase="3b"] .c-card.c-mover {
+    .stage-window[data-phase="2a"] .c-card.c-mover,
+    .stage-window[data-phase="2b"] .c-card.c-mover {
       opacity: .32;
       transform: translate3d(calc(200% + 2 * .45rem), 0, 0) scale(.985);
     }
-    .stage-window[data-phase="3a"] .c-focus,
-    .stage-window[data-phase="3b"] .c-focus {
+    .stage-window[data-phase="2a"] .c-focus,
+    .stage-window[data-phase="2b"] .c-focus {
       transform: scale(1.022);
       z-index: 4;
     }
-    .stage-window[data-phase="3a"] .c-focus::before,
-    .stage-window[data-phase="3b"] .c-focus::before {
+    .stage-window[data-phase="2a"] .c-focus::before,
+    .stage-window[data-phase="2b"] .c-focus::before {
       border-color: var(--accent);
       box-shadow: 0 0 18px rgba(184, 29, 51, .35);
       opacity: 1;
@@ -886,7 +912,7 @@
       pointer-events: none;
       transition: opacity .38s ease, transform .56s var(--spring);
     }
-    .stage-window[data-phase="3b"] .float-teacher {
+    .stage-window[data-phase="2b"] .float-teacher {
       opacity: 1;
       transform: translate3d(0, 0, 0) scale(1);
     }
@@ -1048,9 +1074,9 @@
       font-variant-numeric: tabular-nums;
     }
     .t-pt.is-last .t-pt-val { color: var(--accent); }
-    .stage-window[data-phase="3b"] .trend-line { stroke-dashoffset: 0; }
-    .stage-window[data-phase="3b"] .trend-area { opacity: 1; }
-    .stage-window[data-phase="3b"] .t-pt { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    .stage-window[data-phase="2b"] .trend-line { stroke-dashoffset: 0; }
+    .stage-window[data-phase="2b"] .trend-area { opacity: 1; }
+    .stage-window[data-phase="2b"] .t-pt { opacity: 1; transform: translate(-50%, -50%) scale(1); }
     .t-axis {
       display: flex;
       justify-content: space-between;
@@ -1066,6 +1092,296 @@
       margin-top: .34rem;
       border-top: 1px solid var(--rule);
     }
+
+    /* ACT 3: Rush List — drag #2 -> #1 first choice + timetable card live sync + one-click copy */
+    .stage-window[data-phase="3a"] .c-card:not(.c-rush-target):not(.c-mover),
+    .stage-window[data-phase="3b"] .c-card:not(.c-rush-target):not(.c-mover) {
+      opacity: .34;
+      transform: scale(.985);
+    }
+    .stage-window[data-phase="3a"] .c-card.c-mover,
+    .stage-window[data-phase="3b"] .c-card.c-mover {
+      opacity: .34;
+      transform: translate3d(calc(200% + 2 * .45rem), 0, 0) scale(.985);
+    }
+    .stage-window[data-phase="3a"] .c-rush-target,
+    .stage-window[data-phase="3b"] .c-rush-target {
+      transform: scale(1.022);
+      z-index: 4;
+    }
+    .stage-window[data-phase="3a"] .c-rush-target::before {
+      border-color: var(--accent);
+      box-shadow: 0 0 16px rgba(184, 29, 51, .32);
+      opacity: 1;
+      transform: scale(1);
+    }
+    .stage-window[data-phase="3b"] .c-rush-target::before {
+      border-color: var(--ok);
+      box-shadow: 0 0 18px rgba(43, 107, 93, .42);
+      opacity: 1;
+      transform: scale(1);
+    }
+    .c-rush-target .sync-tag {
+      position: absolute;
+      top: .38rem;
+      right: .38rem;
+      font-size: .59rem;
+      font-weight: 680;
+      padding: .1rem .38rem;
+      border-radius: 999px;
+      background: #266b5c;
+      color: #fff;
+      opacity: 0;
+      transform: scale(.82);
+      transition: opacity .26s ease, transform .34s var(--spring);
+    }
+    .stage-window[data-phase="3b"] .c-rush-target .sync-tag {
+      opacity: 1;
+      transform: scale(1);
+      transition-delay: .28s;
+    }
+
+    .float-rush {
+      position: absolute;
+      z-index: 9;
+      top: .72rem;
+      right: .82rem;
+      bottom: .72rem;
+      width: min(22.4rem, calc(100% - 1.64rem));
+      border-radius: 1rem;
+      background: var(--surface-elev);
+      border: 1px solid var(--rule-strong);
+      box-shadow: var(--shadow-float), inset 0 1px 0 var(--rim-top);
+      padding: .86rem 1rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0;
+      transform: translate3d(24px, 0, 0) scale(.98);
+      pointer-events: none;
+      transition: opacity .38s ease, transform .56s var(--spring);
+    }
+    .stage-window[data-phase="3a"] .float-rush,
+    .stage-window[data-phase="3b"] .float-rush {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    .rush-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      padding-bottom: .52rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .rush-head-left {
+      display: flex;
+      align-items: baseline;
+      gap: .4rem;
+      min-width: 0;
+    }
+    .rush-head-left b {
+      font-size: .86rem;
+      font-weight: 660;
+      color: var(--ink);
+    }
+    .rush-head-left span {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: .68rem;
+      font-weight: 650;
+      color: var(--accent);
+    }
+    .rush-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: .28rem;
+      padding: .2rem .56rem;
+      border-radius: .5rem;
+      font-size: .67rem;
+      font-weight: 620;
+      background: var(--accent);
+      color: #fff;
+      transition: background-color .28s ease, transform .3s var(--spring);
+      flex-shrink: 0;
+    }
+    .stage-window[data-phase="3b"] .rush-copy {
+      background: var(--ok);
+    }
+    .rush-sub {
+      font-size: .68rem;
+      color: var(--muted);
+      margin-top: .36rem;
+    }
+    .rush-list {
+      position: relative;
+      height: 9.75rem;
+      margin-top: .48rem;
+    }
+    .rush-row {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 2.95rem;
+      padding: 0 .64rem;
+      border-radius: .7rem;
+      background: var(--surface-soft);
+      border: 1px solid var(--rule);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      transition:
+        transform .64s var(--spring),
+        background-color .32s ease,
+        border-color .32s ease,
+        box-shadow .38s ease;
+    }
+    .rush-row-1 { top: 0; transform: translate3d(0, 0, 0); z-index: 2; }
+    .rush-row-2 { top: 3.35rem; transform: translate3d(0, 0, 0); z-index: 3; }
+    .rush-row-3 { top: 6.7rem; transform: translate3d(0, 0, 0); z-index: 1; }
+
+    /* Initial #1 highlight in 3a */
+    .stage-window[data-phase="3a"] .rush-row-1 {
+      background: var(--accent-soft);
+      border-color: var(--accent-line);
+    }
+    /* Smooth Apple spring-glide swap in 3b: Row 2 promoted to #1, Row 1 glides down to #2 */
+    .stage-window[data-phase="3b"] .rush-row-2 {
+      transform: translate3d(0, -3.35rem, 0) scale(1.012);
+      background: var(--accent-soft);
+      border-color: var(--accent-line);
+      box-shadow: 0 10px 22px -10px rgba(184, 29, 51, .28);
+    }
+    .stage-window[data-phase="3b"] .rush-row-1 {
+      transform: translate3d(0, 3.35rem, 0);
+      background: var(--surface-soft);
+      border-color: var(--rule);
+    }
+
+    .rush-row-left {
+      display: flex;
+      align-items: center;
+      gap: .48rem;
+      min-width: 0;
+    }
+    .rush-grip {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 2px;
+      opacity: .42;
+      flex-shrink: 0;
+    }
+    .rush-grip i {
+      display: block;
+      width: 10px;
+      height: 1.5px;
+      border-radius: 2px;
+      background: currentColor;
+    }
+    .rush-rank {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 3.1rem;
+      padding: .16rem .42rem;
+      border-radius: 999px;
+      font-size: .64rem;
+      font-weight: 680;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      color: var(--muted);
+      transition: background-color .3s ease, color .3s ease, border-color .3s ease;
+      flex-shrink: 0;
+    }
+    .stage-window[data-phase="3a"] .rush-row-1 .rush-rank,
+    .stage-window[data-phase="3b"] .rush-row-2 .rush-rank {
+      background: var(--accent);
+      border-color: transparent;
+      color: #fff;
+    }
+    .rush-info { min-width: 0; }
+    .rush-info b {
+      display: block;
+      font-size: .76rem;
+      font-weight: 640;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .rush-info small {
+      display: block;
+      font-size: .63rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .rush-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      font-size: .65rem;
+      color: var(--muted);
+      padding-top: .36rem;
+      margin-top: .34rem;
+      border-top: 1px solid var(--rule);
+    }
+    .rush-foot b {
+      color: var(--ok);
+      font-weight: 620;
+    }
+
+    /* ACT 4: Conflict -> Smooth spring glide Tue(col1) -> Thu(col3), 100% compositor thread */
+    .c-mover {
+      left: calc(1 * ((100% - 4 * .45rem) / 5 + .45rem));
+      top: 0;
+      z-index: 3;
+      transform: translate3d(6px, 6px, 0) scale(.97);
+      will-change: transform;
+    }
+    .stage-window[data-phase="4a"] .c-conflict-base::before,
+    .stage-window[data-phase="4a"] .c-mover::before {
+      border-color: var(--bad);
+      box-shadow: 0 0 18px rgba(196, 39, 59, .45);
+      animation: ringPulse 1.05s ease-in-out infinite;
+    }
+    .stage-window[data-phase="4b"] .c-mover {
+      z-index: 5;
+    }
+    .stage-window[data-phase="4b"] .c-mover::before {
+      border-color: var(--ok);
+      box-shadow: 0 0 16px rgba(43, 107, 93, .42);
+      opacity: 1;
+      transform: scale(1);
+    }
+    /* In every phase except 4a, Linear Algebra sits cleanly at Thu 1-2 (no conflict) */
+    .stage-window:not([data-phase="4a"]) .c-mover {
+      transform: translate3d(calc(200% + 2 * .45rem), 0, 0) scale(1);
+    }
+    @keyframes ringPulse {
+      0%, 100% { opacity: .62; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.03); }
+    }
+
+    .conflict-tag, .ok-tag {
+      position: absolute;
+      top: .38rem;
+      right: .38rem;
+      font-size: .61rem;
+      font-weight: 680;
+      padding: .1rem .38rem;
+      border-radius: 999px;
+      color: #fff;
+      opacity: 0;
+      transform: scale(.82);
+      transition: opacity .24s ease, transform .3s var(--spring);
+    }
+    .conflict-tag { background: #c4273b; }
+    .ok-tag { background: #266b5c; }
+    .stage-window[data-phase="4a"] .conflict-tag { opacity: 1; transform: scale(1); }
+    .stage-window[data-phase="4b"] .ok-tag { opacity: 1; transform: scale(1); transition-delay: .35s; }
 
     /* Subtle live status bar at bottom of stage window */
     .win-foot {
@@ -1098,7 +1414,7 @@
     .bento-sec {
       padding: clamp(2rem, 5vh, 3.6rem) 0 clamp(3rem, 7vh, 5rem);
       content-visibility: auto;
-      contain-intrinsic-size: auto 42rem;
+      contain-intrinsic-size: auto 52rem;
     }
     .sec-head {
       text-align: center;
@@ -1145,6 +1461,100 @@
       transform: scaleX(.4);
       transition: opacity .28s ease, transform .36s var(--spring);
     }
+    .b-card-wide {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, .95fr);
+      gap: 1.5rem;
+      align-items: center;
+      background:
+        radial-gradient(28rem 16rem at 92% 18%, var(--accent-soft), transparent 72%),
+        linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 92%, var(--surface-soft)) 100%);
+    }
+    .b-wide-copy {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .b-wide-preview {
+      display: flex;
+      flex-direction: column;
+      gap: .44rem;
+      padding: .85rem .92rem;
+      border-radius: .95rem;
+      background: color-mix(in srgb, var(--surface-soft) 72%, var(--surface));
+      border: 1px solid var(--rule);
+    }
+    .b-wide-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: .72rem;
+      color: var(--muted);
+      padding-bottom: .32rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .b-wide-head b {
+      color: var(--ink);
+      font-weight: 640;
+    }
+    .b-wide-copy-pill {
+      padding: .12rem .48rem;
+      border-radius: .42rem;
+      background: var(--accent);
+      color: #fff;
+      font-size: .64rem;
+      font-weight: 620;
+    }
+    .b-wide-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      padding: .46rem .6rem;
+      border-radius: .64rem;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      font-size: .74rem;
+    }
+    .b-wide-row.is-top {
+      background: var(--accent-soft);
+      border-color: var(--accent-line);
+    }
+    .b-wide-row-l {
+      display: inline-flex;
+      align-items: center;
+      gap: .45rem;
+      min-width: 0;
+    }
+    .b-wide-rank {
+      padding: .1rem .4rem;
+      border-radius: 999px;
+      font-size: .63rem;
+      font-weight: 680;
+      background: var(--surface-soft);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .b-wide-row.is-top .b-wide-rank {
+      background: var(--accent);
+      color: #fff;
+    }
+    .b-wide-row b {
+      font-weight: 630;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .b-wide-row small {
+      color: var(--muted);
+      font-size: .66rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .b-top {
       display: flex;
       align-items: flex-start;
@@ -1288,16 +1698,20 @@
       header.scrolled { backdrop-filter: none; -webkit-backdrop-filter: none; background: color-mix(in srgb, var(--paper) 96%, transparent); }
       .nav-cta { display: none; }
       .hide-xs { display: none; }
-      .hero { padding-top: 2.15rem; }
+      .hero { padding-top: 1.65rem; }
+      .sjtu-badge { font-size: .71rem; margin-bottom: .85rem; }
       .hero-actions { flex-direction: column; align-items: stretch; max-width: 20rem; margin-left: auto; margin-right: auto; }
-      .act-tabs { padding: .24rem; gap: .2rem; border-radius: 1rem; }
-      .act-pill { font-size: .73rem; padding: .38rem .66rem; }
+      .act-tabs { padding: .24rem; gap: .12rem; }
+      .act-slider { top: .24rem; height: calc(100% - .48rem); }
+      .act-pill { font-size: .72rem; padding: .38rem .58rem; gap: .25rem; }
       .act-num { display: none; }
       .stage-glow { display: none; }
       .stage-window { border-radius: 1.15rem; box-shadow: 0 18px 36px -14px rgba(30, 27, 24, .14), inset 0 1px 0 var(--rim-top); }
-      .win-top { padding: .64rem .82rem; }
-      .win-title { font-size: .74rem; }
-      .status-chip { font-size: .68rem; padding: .2rem .54rem; }
+      .win-top { padding: .64rem .82rem; gap: .45rem; }
+      .traffic { display: none; }
+      .win-left { gap: .4rem; }
+      .win-title { font-size: .72rem; }
+      .status-chip { font-size: .66rem; padding: .18rem .48rem; }
       .stage-body { padding: .7rem .64rem .84rem; }
       .days-row { grid-template-columns: 1.38rem repeat(5, minmax(0, 1fr)); gap: .28rem; font-size: .65rem; }
       .canvas { grid-template-columns: 1.38rem repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(4, 3.22rem); gap: .28rem; }
@@ -1324,9 +1738,10 @@
       .c-card .meta, .c-card .foot > span:first-child { display: none; }
       .c-card .foot { justify-content: flex-end; font-size: .58rem; }
       .score-pill { padding: .08rem .28rem; transition: opacity .2s ease; }
-      .conflict-tag, .ok-tag { top: auto; right: .3rem; bottom: .34rem; left: auto; font-size: .55rem; padding: .1rem .32rem; }
-      .stage-window[data-phase="1a"] .c-mover .score-pill,
-      .stage-window[data-phase="1b"] .c-mover .score-pill { opacity: 0; }
+      .conflict-tag, .ok-tag, .c-rush-target .sync-tag { top: auto; right: .3rem; bottom: .34rem; left: auto; font-size: .55rem; padding: .1rem .32rem; }
+      .stage-window[data-phase="4a"] .c-mover .score-pill,
+      .stage-window[data-phase="4b"] .c-mover .score-pill,
+      .stage-window[data-phase="3b"] .c-rush-target .score-pill { opacity: 0; }
       .pos-c0-r2, .pos-c1-r2, .pos-c2-r2, .pos-c3-r2, .pos-c4-r2 { top: calc(2 * (3.22rem + .28rem)); }
       .pos-c1-r0, .pos-c1-r2, .c-mover { left: calc(1 * ((100% - 4 * .28rem) / 5 + .28rem)); }
       .pos-c2-r0, .pos-c2-r2 { left: calc(2 * ((100% - 4 * .28rem) / 5 + .28rem)); }
@@ -1338,9 +1753,11 @@
         height: calc(2 * 3.22rem + .28rem);
         border-radius: .56rem;
       }
-      .stage-window:not([data-phase="1a"]) .c-mover {
+      .stage-window:not([data-phase="4a"]) .c-mover {
         transform: translate3d(calc(200% + 2 * .28rem), 0, 0) scale(1);
       }
+      .stage-window[data-phase="2a"] .c-card.c-mover,
+      .stage-window[data-phase="2b"] .c-card.c-mover,
       .stage-window[data-phase="3a"] .c-card.c-mover,
       .stage-window[data-phase="3b"] .c-card.c-mover {
         transform: translate3d(calc(200% + 2 * .28rem), 0, 0) scale(.985);
@@ -1363,14 +1780,15 @@
         width: auto;
         padding: .66rem .72rem;
       }
-      .float-teacher {
+      .float-teacher,
+      .float-rush {
         top: auto;
         left: .56rem;
         right: .56rem;
         bottom: .56rem;
         width: auto;
         transform: translate3d(0, 18px, 0) scale(.98);
-        padding: .64rem .72rem;
+        padding: .66rem .74rem;
       }
       .t-title { padding-bottom: .36rem; }
       .t-title b { font-size: .78rem; }
@@ -1385,17 +1803,31 @@
       .t-plot { height: 3.85rem; }
       .t-pt-val { font-size: .58rem; }
       .t-axis { font-size: .56rem; }
-      .t-note { display: none; }
+      .t-note { font-size: .56rem; line-height: 1.3; padding-top: .24rem; margin-top: .22rem; }
+      .rush-head { padding-bottom: .38rem; }
+      .rush-head-left b { font-size: .78rem; }
+      .rush-sub { font-size: .62rem; margin-top: .26rem; }
+      .rush-list { height: 8.4rem; margin-top: .36rem; }
+      .rush-row { height: 2.55rem; padding: 0 .52rem; }
+      .rush-row-2 { top: 2.88rem; }
+      .rush-row-3 { top: 5.76rem; }
+      .stage-window[data-phase="3b"] .rush-row-2 { transform: translate3d(0, -2.88rem, 0) scale(1.01); }
+      .stage-window[data-phase="3b"] .rush-row-1 { transform: translate3d(0, 2.88rem, 0); }
+      .rush-rank { min-width: 2.7rem; font-size: .58rem; padding: .12rem .32rem; }
+      .rush-info b { font-size: .7rem; }
+      .rush-info small { font-size: .58rem; }
+      .rush-foot { font-size: .58rem; padding-top: .26rem; margin-top: .24rem; }
       .win-foot { padding: .48rem .78rem; font-size: .66rem; }
       .win-foot-hint { display: none; }
       .bento { grid-template-columns: 1fr; gap: .88rem; }
       .b-card { padding: 1.3rem 1.25rem 1.2rem; }
+      .b-card-wide { grid-template-columns: 1fr; gap: 1.1rem; }
     }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
       .canvas-silk { display: none; }
-      .c-mover { will-change: auto; }
+      .c-mover, .act-slider-fill { will-change: auto; }
       .reveal { opacity: 1; transform: none; }
     }
   </style>
@@ -1455,8 +1887,14 @@
 
   <main class="wrap">
     <section class="hero">
+      <div class="sjtu-badge" aria-label="上海交大选课与排课工具">
+        <span class="sjtu-dot" aria-hidden="true"></span>
+        <b lang="en">SJTU</b>
+        <span class="sjtu-sep" aria-hidden="true">·</span>
+        <span>上海交大选课与排课</span>
+      </div>
       <h1>选课，<em>从容一点。</em></h1>
-      <p>告别来回切表对照——自动避开撞课、点空白格挑通识、顺手查评分与趋势，一张课表就够了。</p>
+      <p>告别来回切表对照——点空白格挑通识、顺手查口碑趋势、拖动排好抢选顺位并自动避开撞课，一张课表就够了。</p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="https://yuanke-4qi.pages.dev/">
           网页排课
@@ -1470,20 +1908,26 @@
 
     <section class="stage-section" id="stageSection" aria-label="核心功能动态演示">
       <div class="act-tabs-wrap">
-        <div class="act-tabs" role="tablist" aria-label="演示场景">
+        <div class="act-tabs" id="actTabs" role="tablist" aria-label="演示场景">
+          <div class="act-slider" id="actSlider" aria-hidden="true">
+            <div class="act-slider-fill" id="actSliderFill"></div>
+          </div>
           <button class="act-pill" type="button" data-act-btn="1" aria-pressed="true">
-            <span class="act-num">01</span>撞课秒避让<span class="bar"></span>
+            <span class="act-num">01</span>选通识课
           </button>
           <button class="act-pill" type="button" data-act-btn="2" aria-pressed="false">
-            <span class="act-num">02</span>空白时段挑通识<span class="bar"></span>
+            <span class="act-num">02</span>口碑评分
           </button>
           <button class="act-pill" type="button" data-act-btn="3" aria-pressed="false">
-            <span class="act-num">03</span>口碑与评分趋势<span class="bar"></span>
+            <span class="act-num">03</span>抢选清单
+          </button>
+          <button class="act-pill" type="button" data-act-btn="4" aria-pressed="false">
+            <span class="act-num">04</span>撞课避让
           </button>
         </div>
       </div>
 
-      <div class="stage-shell" id="stageShell" data-mood="bad">
+      <div class="stage-shell" id="stageShell" data-mood="accent">
         <div class="stage-glow stage-glow-accent" aria-hidden="true"></div>
         <div class="stage-glow stage-glow-ok" aria-hidden="true"></div>
 
@@ -1491,11 +1935,13 @@
           <div class="win-top">
             <div class="win-left">
               <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span class="win-title"><span class="hide-xs">2026–2027 第1学期 · </span>我的选课方案</span>
+              <span class="win-title">
+                <span class="win-sjtu" lang="en">SJTU</span><span class="hide-xs">2026–2027 第1学期 · 闵行校区 · </span>我的选课方案
+              </span>
             </div>
-            <div class="status-chip is-bad" id="statusChip">
+            <div class="status-chip is-accent" id="statusChip">
               <span class="status-dot"></span>
-              <span id="statusText">发现 1 处时间冲突</span>
+              <span id="statusText">选中周三 6–7 节空时段</span>
             </div>
           </div>
 
@@ -1520,55 +1966,56 @@
               <div class="cards-layer">
                 <div class="dest-guide"></div>
 
-                <!-- Mon 1-2: Focus course -->
+                <!-- Mon 1-2: Focus course for Act 2 -->
                 <div class="c-card bg-indigo pos-c0-r0 c-focus">
                   <div><b>高等数学&thinsp;I</b><div class="meta">陈老师 · 下院 114</div></div>
-                  <div class="foot"><span>6.0 学分</span><span class="score-pill">4.8</span></div>
+                  <div class="foot"><span class="c-code">MATH1205H</span><span class="score-pill">4.8</span></div>
                 </div>
                 <!-- Wed 1-2: Focus course second slot -->
                 <div class="c-card bg-indigo pos-c2-r0 c-focus">
                   <div><b>高等数学&thinsp;I</b><div class="meta">陈老师 · 下院 114</div></div>
                   <div class="foot"><span>每周二讲</span><span class="score-pill">4.8</span></div>
                 </div>
-                <!-- Tue 1-2: Base course in conflict during 1a -->
+                <!-- Tue 1-2: Base course in conflict during Act 4a -->
                 <div class="c-card bg-clay pos-c1-r0 c-conflict-base">
                   <div><b>大学物理</b><div class="meta">周老师 · 上院 208</div></div>
-                  <div class="foot"><span>3.0 学分</span><span class="score-pill">4.5</span></div>
+                  <div class="foot"><span class="c-code">PHY1201</span><span class="score-pill">4.5</span></div>
                 </div>
-                <!-- Mover: Linear Algebra glides Tue 1-2 -> Thu 1-2 -->
+                <!-- Mover: Linear Algebra (sits at Thu 1-2 in Acts 1-3, glides Tue 1-2 -> Thu 1-2 in Act 4) -->
                 <div class="c-card bg-slate c-mover">
                   <span class="conflict-tag">撞课</span>
                   <span class="ok-tag">已避让</span>
                   <div><b>线性代数</b><div class="meta">王老师 · 下院 206</div></div>
-                  <div class="foot"><span>3.0 学分</span><span class="score-pill">4.6</span></div>
+                  <div class="foot"><span class="c-code">MATH1204</span><span class="score-pill">4.6</span></div>
                 </div>
-                <!-- Mon 6-7 & Thu 6-7: Programming -->
-                <div class="c-card bg-pine pos-c0-r2">
-                  <div><b>程序设计</b><div class="meta">李老师 · 东中院 304</div></div>
-                  <div class="foot"><span>4.0 学分</span><span class="score-pill">4.7</span></div>
+                <!-- Mon 6-7 & Thu 6-7: Programming (Rush target in Act 3 — syncs #1 teacher live!) -->
+                <div class="c-card bg-pine pos-c0-r2 c-rush-target">
+                  <span class="sync-tag">已同步首选</span>
+                  <div><b>程序设计</b><div class="meta" id="rushCardMetaA">李老师 · 东中院 304</div></div>
+                  <div class="foot"><span class="c-code">CS1501</span><span class="score-pill" id="rushCardScoreA">4.6</span></div>
                 </div>
-                <div class="c-card bg-pine pos-c3-r2">
-                  <div><b>程序设计</b><div class="meta">李老师 · 东中院 304</div></div>
-                  <div class="foot"><span>实验上机</span><span class="score-pill">4.7</span></div>
+                <div class="c-card bg-pine pos-c3-r2 c-rush-target">
+                  <div><b>程序设计</b><div class="meta" id="rushCardMetaB">李老师 · 东中院 304</div></div>
+                  <div class="foot"><span>实验上机</span><span class="score-pill" id="rushCardScoreB">4.6</span></div>
                 </div>
                 <!-- Fri 1-2 -->
                 <div class="c-card bg-clay pos-c4-r0">
                   <div><b>大学英语</b><div class="meta">张老师 · 东下院 102</div></div>
-                  <div class="foot"><span>2.0 学分</span><span class="score-pill">4.6</span></div>
+                  <div class="foot"><span class="c-code">ENG1101</span><span class="score-pill">4.6</span></div>
                 </div>
 
-                <!-- Act 2: Empty slot beacon on Wed 6-7 -->
+                <!-- Act 1: Empty slot beacon on Wed 6-7 -->
                 <div class="empty-beacon"><span>＋ 空闲时段</span><span>挑通识</span></div>
 
-                <!-- Act 2c+: Picked Gen-Ed blooms into Wed 6-7 -->
+                <!-- Act 1c+: Picked Gen-Ed blooms into Wed 6-7 -->
                 <div class="c-card bg-plum pos-c2-r2 c-gened">
                   <div><b>设计思维与创新</b><div class="meta">通识核心 · 上院 108</div></div>
-                  <div class="foot"><span>2.0 学分</span><span class="score-pill">4.9</span></div>
+                  <div class="foot"><span class="c-code">ART1203</span><span class="score-pill">4.9</span></div>
                 </div>
               </div>
             </div>
 
-            <!-- Act 2b floating Gen-Ed picker preview -->
+            <!-- Act 1b floating Gen-Ed picker preview -->
             <div class="float-gened" aria-hidden="true">
               <div class="float-head">
                 <div>周三 6–7 节 · 可选通识</div>
@@ -1576,25 +2023,25 @@
               </div>
               <div class="gened-list">
                 <div class="gened-item picked" style="--id:.06s">
-                  <div><b>设计思维与创新</b><small>人文艺术 · 2.0 学分</small></div>
+                  <div><b>设计思维与创新</b><small>人文艺术 · ART1203 · 2.0 学分</small></div>
                   <span class="mini-score">4.9</span>
                 </div>
                 <div class="gened-item" style="--id:.13s">
-                  <div><b>音乐与美学鉴赏</b><small>人文艺术 · 2.0 学分</small></div>
+                  <div><b>音乐与美学鉴赏</b><small>艺术修养 · MUS1102 · 2.0 学分</small></div>
                   <span class="mini-score">4.8</span>
                 </div>
                 <div class="gened-item" style="--id:.2s">
-                  <div><b>认知与心理导论</b><small>社会科学 · 2.0 学分</small></div>
+                  <div><b>认知与心理导论</b><small>社会科学 · PSY1105 · 2.0 学分</small></div>
                   <span class="mini-score">4.7</span>
                 </div>
               </div>
             </div>
 
-            <!-- Act 3b floating Course Detail & Rating Trend Card (matches TrendChart.tsx 1:1) -->
+            <!-- Act 2b floating Course Detail & Rating Trend Card (matches TrendChart.tsx 1:1) -->
             <div class="float-teacher" aria-hidden="true">
               <div class="t-title">
-                <b>高等数学 I</b>
-                <span>课程口碑与趋势</span>
+                <b>高等数学 I · MATH1205H</b>
+                <span>口碑与趋势</span>
               </div>
               <div class="t-hero">
                 <div>
@@ -1637,6 +2084,59 @@
               </div>
               <div class="t-note">示意展示 · 使用时凭个人选课社区 Key 实时读取</div>
             </div>
+
+            <!-- Act 3a / 3b floating Rush List Card (drag #2 -> #1 + live sync with timetable) -->
+            <div class="float-rush" aria-hidden="true">
+              <div>
+                <div class="rush-head">
+                  <div class="rush-head-left">
+                    <b>抢选清单</b>
+                    <span>CS1501</span>
+                  </div>
+                  <span class="rush-copy" id="rushCopyBtn">复制课号</span>
+                </div>
+                <div class="rush-sub">拖动备选教学班排好顺位，#1 首选自动与周课表联动</div>
+              </div>
+              <div class="rush-list">
+                <div class="rush-row rush-row-1">
+                  <div class="rush-row-left">
+                    <span class="rush-grip"><i></i><i></i><i></i></span>
+                    <span class="rush-rank" id="rushRank1">#1 首选</span>
+                    <div class="rush-info">
+                      <b>李老师 · CS1501-01</b>
+                      <small>周一 / 周四 6–7 节 · 东中院 304</small>
+                    </div>
+                  </div>
+                  <span class="mini-score">4.6</span>
+                </div>
+                <div class="rush-row rush-row-2">
+                  <div class="rush-row-left">
+                    <span class="rush-grip"><i></i><i></i><i></i></span>
+                    <span class="rush-rank" id="rushRank2">#2 备选</span>
+                    <div class="rush-info">
+                      <b>林老师 · CS1501-02</b>
+                      <small>周一 / 周四 6–7 节 · 东中院 206</small>
+                    </div>
+                  </div>
+                  <span class="mini-score">4.9</span>
+                </div>
+                <div class="rush-row rush-row-3">
+                  <div class="rush-row-left">
+                    <span class="rush-grip"><i></i><i></i><i></i></span>
+                    <span class="rush-rank">#3 备选</span>
+                    <div class="rush-info">
+                      <b>赵老师 · CS1501-03</b>
+                      <small>周二 / 周五 6–7 节 · 东上院 105</small>
+                    </div>
+                  </div>
+                  <span class="mini-score">4.4</span>
+                </div>
+              </div>
+              <div class="rush-foot">
+                <span>海选落选自动回流抢选队列</span>
+                <b id="rushFootNote">拖动排序</b>
+              </div>
+            </div>
           </div>
 
           <div class="win-foot" aria-hidden="true">
@@ -1656,28 +2156,12 @@
         <p>不用来回切十几个网页，也不用自己拿表格画格子</p>
       </div>
       <div class="bento">
-        <article class="b-card reveal" style="--stagger:0ms;--card-accent:#5a6b98">
-          <div class="b-top">
-            <div class="b-icon" style="background:var(--m-indigo)" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 10h18"/><path d="M9 4v18"/></svg>
-            </div>
-            <span class="b-index" aria-hidden="true">01</span>
-          </div>
-          <h3>按专业一键铺开框架</h3>
-          <p>选好学院与年级，整学期推荐必修和限选立刻落进周课表，撞课与单双周实时标清。</p>
-          <div class="b-mini" aria-hidden="true">
-            <span class="b-tag"><span class="b-dot" style="background:#5a6b98"></span>专业培养方案</span>
-            <span class="b-tag"><span class="b-dot" style="background:#477c70"></span>单双周识别</span>
-            <span class="b-tag b-tag-ok">实时防撞课</span>
-          </div>
-        </article>
-
-        <article class="b-card reveal" style="--stagger:65ms;--card-accent:#816276">
+        <article class="b-card reveal" style="--stagger:0ms;--card-accent:#816276">
           <div class="b-top">
             <div class="b-icon" style="background:var(--m-plum)" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
             </div>
-            <span class="b-index" aria-hidden="true">02</span>
+            <span class="b-index" aria-hidden="true">01</span>
           </div>
           <h3>点一下空白格挑通识</h3>
           <p>周三下午还空着？直接点课表空白时段，只筛这个时间段绝不撞课的通识课与体育课。</p>
@@ -1687,18 +2171,34 @@
           </div>
         </article>
 
-        <article class="b-card reveal" style="--stagger:130ms;--card-accent:var(--accent)">
+        <article class="b-card reveal" style="--stagger:65ms;--card-accent:var(--accent)">
           <div class="b-top">
             <div class="b-icon" style="background:var(--accent)" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
             </div>
-            <span class="b-index" aria-hidden="true">03</span>
+            <span class="b-index" aria-hidden="true">02</span>
           </div>
           <h3>同课老师与口碑对照</h3>
-          <p>填入个人选课社区 Key 后，直接在课表里对比不同老师的评分、趋势与课程评价，选班更踏实。</p>
+          <p>填入个人选课社区 Key 后，直接在课表里对比不同老师的评分、各学期趋势与评价，选班更踏实。</p>
           <div class="b-mini" aria-hidden="true">
             <span class="b-tag b-tag-accent">各学期趋势图</span>
             <span class="b-tag">个人 Key 实时读取</span>
+          </div>
+        </article>
+
+        <article class="b-card reveal" style="--stagger:130ms;--card-accent:#5a6b98">
+          <div class="b-top">
+            <div class="b-icon" style="background:var(--m-indigo)" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 10h18"/><path d="M9 4v18"/></svg>
+            </div>
+            <span class="b-index" aria-hidden="true">03</span>
+          </div>
+          <h3>按专业一键铺开框架</h3>
+          <p>选好学院与年级，整学期推荐必修和限选立刻落进周课表，撞课与单双周实时标清。</p>
+          <div class="b-mini" aria-hidden="true">
+            <span class="b-tag"><span class="b-dot" style="background:#5a6b98"></span>SJTU 专业目录</span>
+            <span class="b-tag"><span class="b-dot" style="background:#477c70"></span>单双周识别</span>
+            <span class="b-tag b-tag-ok">实时防撞课</span>
           </div>
         </article>
 
@@ -1717,12 +2217,61 @@
             <span class="b-tag">口令跨端同步</span>
           </div>
         </article>
+
+        <!-- 5th wide featured card: Rush List + Lottery Audit -->
+        <article class="b-card b-card-wide reveal" style="--stagger:250ms;--card-accent:var(--accent)">
+          <div class="b-wide-copy">
+            <div class="b-top">
+              <div class="b-icon" style="background:linear-gradient(155deg,#c7243b 0%,#9e172a 100%)" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+              </div>
+              <span class="b-index" aria-hidden="true">05</span>
+            </div>
+            <h3>抢选清单与海选对照</h3>
+            <p>直接拖动排好 #1 首选和 #2、#3 备选老师，首选与周课表实时联动；海选前一键留档，出结果后落选课自动回流清单，抢课时一键复制课号不手忙脚乱。</p>
+            <div class="b-mini" aria-hidden="true">
+              <span class="b-tag b-tag-accent">拖动排顺位</span>
+              <span class="b-tag">一键复制课号</span>
+              <span class="b-tag b-tag-ok">海选前后核对</span>
+            </div>
+          </div>
+          <div class="b-wide-preview" aria-hidden="true">
+            <div class="b-wide-head">
+              <span><b>CS1501</b> · 程序设计</span>
+              <span class="b-wide-copy-pill">复制课号</span>
+            </div>
+            <div class="b-wide-row is-top">
+              <div class="b-wide-row-l">
+                <span class="b-wide-rank">#1 首选</span>
+                <b>林老师</b>
+                <small>东中院 206</small>
+              </div>
+              <span class="mini-score">4.9</span>
+            </div>
+            <div class="b-wide-row">
+              <div class="b-wide-row-l">
+                <span class="b-wide-rank">#2 备选</span>
+                <b>李老师</b>
+                <small>东中院 304</small>
+              </div>
+              <span class="mini-score">4.6</span>
+            </div>
+            <div class="b-wide-row">
+              <div class="b-wide-row-l">
+                <span class="b-wide-rank">#3 备选</span>
+                <b>赵老师</b>
+                <small>东上院 105</small>
+              </div>
+              <span class="mini-score">4.4</span>
+            </div>
+          </div>
+        </article>
       </div>
     </section>
 
     <section class="closing reveal">
       <h2>下学期课表，现在就能排好</h2>
-      <p>网页端打开即用，也提供 macOS 与 Windows 桌面客户端</p>
+      <p>上海交大同学打开网页即用，也提供 macOS 与 Windows 桌面客户端</p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="https://yuanke-4qi.pages.dev/">
           网页排课
@@ -1734,7 +2283,7 @@
   </main>
 
   <footer class="wrap" aria-label="站点说明与备案信息">
-    <span>源课开发笔记 · 个人非商业项目，与上海交大无隶属关系</span>
+    <span>源课开发笔记 · 个人非商业项目，与上海交通大学无隶属关系</span>
     <div class="icp">
       <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">渝ICP备2026032714号-1</a>
       <!-- 公安备案通过后，取消下方注释并替换为核准的公安备案号及查询链接。 -->
@@ -1753,6 +2302,17 @@
       var chipText = document.getElementById("statusText");
       var footCourses = document.getElementById("footCourses");
       var footCredits = document.getElementById("footCredits");
+      var actTabs = document.getElementById("actTabs");
+      var actSlider = document.getElementById("actSlider");
+      var actSliderFill = document.getElementById("actSliderFill");
+      var rushCardMetaA = document.getElementById("rushCardMetaA");
+      var rushCardMetaB = document.getElementById("rushCardMetaB");
+      var rushCardScoreA = document.getElementById("rushCardScoreA");
+      var rushCardScoreB = document.getElementById("rushCardScoreB");
+      var rushRank1 = document.getElementById("rushRank1");
+      var rushRank2 = document.getElementById("rushRank2");
+      var rushCopyBtn = document.getElementById("rushCopyBtn");
+      var rushFootNote = document.getElementById("rushFootNote");
       var btns = Array.prototype.slice.call(document.querySelectorAll("[data-act-btn]"));
       var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -1768,42 +2328,79 @@
       if ("IntersectionObserver" in window) {
         var revealIo = new IntersectionObserver(function (entries) {
           entries.forEach(function (entry) {
-            if (entry.isIntersecting) {
+            if (entry.isIntersecting || entry.boundingClientRect.top < 0) {
               entry.target.classList.add("in");
               revealIo.unobserve(entry.target);
             }
           });
-        }, { threshold: 0.12 });
+        }, { threshold: 0.08 });
         reveals.forEach(function (el) { revealIo.observe(el); });
       } else {
         reveals.forEach(function (el) { el.classList.add("in"); });
       }
 
-      // 3-Act choreography with automatic off-screen & background-tab pausing (0 idle CPU/GPU)
+      function positionSlider(btn) {
+        if (!actSlider || !btn) return;
+        actSlider.style.width = btn.offsetWidth + "px";
+        actSlider.style.transform = "translate3d(" + btn.offsetLeft + "px, 0, 0)";
+        actSlider.classList.add("is-ready");
+      }
+
+      function restartLiquidFill(duration) {
+        if (!actSliderFill) return;
+        actSliderFill.classList.remove("is-running");
+        actSliderFill.style.setProperty("--act-ms", duration + "ms");
+        if (reduced) return;
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            actSliderFill.classList.add("is-running");
+          });
+        });
+      }
+
+      function setRushSwapped(swapped) {
+        if (rushCardMetaA) rushCardMetaA.textContent = swapped ? "林老师 · 东中院 206" : "李老师 · 东中院 304";
+        if (rushCardMetaB) rushCardMetaB.textContent = swapped ? "林老师 · 东中院 206" : "李老师 · 东中院 304";
+        if (rushCardScoreA) rushCardScoreA.textContent = swapped ? "4.9" : "4.6";
+        if (rushCardScoreB) rushCardScoreB.textContent = swapped ? "4.9" : "4.6";
+        if (rushRank1) rushRank1.textContent = swapped ? "#2 备选" : "#1 首选";
+        if (rushRank2) rushRank2.textContent = swapped ? "#1 首选" : "#2 备选";
+        if (rushCopyBtn) rushCopyBtn.textContent = swapped ? "✓ 已复制课号" : "复制课号";
+        if (rushFootNote) rushFootNote.textContent = swapped ? "已同步到周课表" : "拖动排序";
+      }
+
+      // 4-Act choreography: 01 Gen-Ed -> 02 Rating Trend -> 03 Rush List -> 04 Conflict Avoid
       var timers = [];
       var currentAct = 1;
       var stageVisible = true;
       var ACTS = {
         1: {
-          duration: 4600,
+          duration: 5000,
           steps: [
-            { at: 0,    phase: "1a", cls: "is-bad",    mood: "bad",    courses: "5", credits: "18.0", text: "发现 1 处时间冲突" },
-            { at: 1600, phase: "1b", cls: "",          mood: "ok",     courses: "5", credits: "18.0", text: "无时间冲突 · 18.0 学分" }
+            { at: 0,    phase: "1a", cls: "is-accent", mood: "accent", courses: "5", credits: "18.0", rushSwapped: false, text: "选中周三 6–7 节空时段" },
+            { at: 1250, phase: "1b", cls: "is-accent", mood: "accent", courses: "5", credits: "18.0", rushSwapped: false, text: "筛选出 3 门不撞课通识" },
+            { at: 3200, phase: "1c", cls: "",          mood: "ok",     courses: "6", credits: "20.0", rushSwapped: false, text: "已加入通识 · 20.0 学分" }
           ]
         },
         2: {
-          duration: 5000,
+          duration: 4800,
           steps: [
-            { at: 0,    phase: "2a", cls: "is-accent", mood: "accent", courses: "5", credits: "18.0", text: "选中周三 6–7 节空时段" },
-            { at: 1300, phase: "2b", cls: "is-accent", mood: "accent", courses: "5", credits: "18.0", text: "筛选出 3 门不撞课通识" },
-            { at: 3250, phase: "2c", cls: "",          mood: "ok",     courses: "6", credits: "20.0", text: "已加入通识 · 20.0 学分" }
+            { at: 0,    phase: "2a", cls: "is-accent", mood: "accent", courses: "6", credits: "20.0", rushSwapped: false, text: "聚焦 · MATH1205H 高等数学 I" },
+            { at: 620,  phase: "2b", cls: "",          mood: "ok",     courses: "6", credits: "20.0", rushSwapped: false, text: "查看口碑与各学期趋势" }
           ]
         },
         3: {
-          duration: 4800,
+          duration: 5200,
           steps: [
-            { at: 0,    phase: "3a", cls: "is-accent", mood: "accent", courses: "6", credits: "20.0", text: "聚焦 · 高等数学 I" },
-            { at: 620,  phase: "3b", cls: "",          mood: "ok",     courses: "6", credits: "20.0", text: "查看评分与各学期趋势" }
+            { at: 0,    phase: "3a", cls: "is-accent", mood: "accent", courses: "6", credits: "20.0", rushSwapped: false, text: "打开 CS1501 抢选清单" },
+            { at: 1550, phase: "3b", cls: "",          mood: "ok",     courses: "6", credits: "20.0", rushSwapped: true,  text: "#1 首选已同步 · 课表更新" }
+          ]
+        },
+        4: {
+          duration: 4600,
+          steps: [
+            { at: 0,    phase: "4a", cls: "is-bad",    mood: "bad",    courses: "6", credits: "20.0", rushSwapped: true,  text: "发现 1 处时间冲突" },
+            { at: 1650, phase: "4b", cls: "",          mood: "ok",     courses: "6", credits: "20.0", rushSwapped: true,  text: "已避让 · 0 冲突 20.0 学分" }
           ]
         }
       };
@@ -1819,6 +2416,7 @@
         chipText.textContent = step.text;
         footCourses.textContent = step.courses;
         footCredits.textContent = step.credits;
+        setRushSwapped(!!step.rushSwapped);
       }
 
       function setPaused(paused) {
@@ -1830,20 +2428,14 @@
         clearTimers();
         currentAct = act;
         var cfg = ACTS[act];
+        var activeBtn = null;
         btns.forEach(function (b) {
           var active = Number(b.getAttribute("data-act-btn")) === act;
           b.setAttribute("aria-pressed", active ? "true" : "false");
-          if (active) {
-            b.style.setProperty("--act-ms", cfg.duration + "ms");
-            var bar = b.querySelector(".bar");
-            if (bar) {
-              bar.style.animation = "none";
-              requestAnimationFrame(function () {
-                requestAnimationFrame(function () { bar.style.animation = ""; });
-              });
-            }
-          }
+          if (active) activeBtn = b;
         });
+        positionSlider(activeBtn);
+        restartLiquidFill(cfg.duration);
         if (reduced) {
           applyStep(cfg.steps[cfg.steps.length - 1]);
           return;
@@ -1859,7 +2451,7 @@
           else timers.push(setTimeout(function () { applyStep(step); }, step.at));
         });
         timers.push(setTimeout(function () {
-          playAct(act === 3 ? 1 : act + 1);
+          playAct(act === 4 ? 1 : act + 1);
         }, cfg.duration));
       }
 
@@ -1869,6 +2461,18 @@
           playAct(Number(b.getAttribute("data-act-btn")));
         });
       });
+
+      window.addEventListener("resize", function () {
+        var activeBtn = actTabs && actTabs.querySelector('[aria-pressed="true"]');
+        positionSlider(activeBtn);
+      }, { passive: true });
+
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(function () {
+          var activeBtn = actTabs && actTabs.querySelector('[aria-pressed="true"]');
+          positionSlider(activeBtn);
+        });
+      }
 
       if ("IntersectionObserver" in window && stageSection) {
         new IntersectionObserver(function (entries) {

@@ -21,14 +21,15 @@ export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampl
   const displayTicks = React.useMemo(() => [...ticks].reverse(), [ticks]);
   const activePoint = activeIdx !== null ? (points[activeIdx] ?? null) : null;
 
-  // Decide which x-axis labels to show cleanly without crowding
+  // Decide which x-axis labels to show cleanly without crowding (max 3-4 labels for long semester strings)
   const xLabelIndices = React.useMemo(() => {
     const n = points.length;
-    if (n <= 6) return new Set(points.map((p) => p.index));
-    const step = Math.ceil((n - 1) / 4);
+    if (n <= 3) return new Set(points.map((p) => p.index));
+    const maxLabels = n >= 7 ? 3 : 3;
+    const step = Math.max(1, Math.ceil((n - 1) / (maxLabels - 1)));
     const keep = new Set<number>([0, n - 1]);
     for (let i = step; i < n - 1; i += step) {
-      if (n - 1 - i >= Math.floor(step * 0.6)) keep.add(i);
+      if (n - 1 - i >= Math.max(1, Math.floor(step * 0.7))) keep.add(i);
     }
     return keep;
   }, [points]);
@@ -143,6 +144,13 @@ export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampl
                 aria-label={`${pt.semester} 均分 ${pt.avg.toFixed(2)} 分${pt.count > 0 ? `，${pt.count} 条评价` : ""}`}
                 onMouseEnter={() => setActiveIdx(pt.index)}
                 onFocus={() => setActiveIdx(pt.index)}
+                onBlur={() => setActiveIdx((cur) => (cur === pt.index ? null : cur))}
+                onPointerDown={(e) => {
+                  if (e.pointerType !== "mouse") {
+                    e.stopPropagation();
+                    setActiveIdx((cur) => (cur === pt.index ? null : pt.index));
+                  }
+                }}
                 onClick={() => setActiveIdx((cur) => (cur === pt.index ? null : pt.index))}
                 className="group absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 style={{ left: `${pt.xPct.toFixed(2)}%`, top: `${pt.yPct.toFixed(2)}%` }}
@@ -175,7 +183,7 @@ export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampl
               role="status"
               className="pointer-events-none absolute z-10 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] shadow-md whitespace-nowrap"
               style={{
-                left: `${clamp(activePoint.xPct, 18, 82).toFixed(2)}%`,
+                left: `${clamp(activePoint.xPct, 24, 76).toFixed(2)}%`,
                 top: activePoint.yPct > 42 ? `${Math.max(4, activePoint.yPct - 36).toFixed(2)}%` : `${Math.min(72, activePoint.yPct + 16).toFixed(2)}%`,
                 transform: "translateX(-50%)",
               }}

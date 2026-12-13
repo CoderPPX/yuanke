@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useIsFetching, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { api, isTauriRuntime } from "@/lib/tauri";
+import { api } from "@/lib/tauri";
 import { hasWebJcourseKey, webApi } from "@/lib/webApi";
 import type { WatchlistSchedulePayload, WatchlistSummary } from "@/types/ipc";
 
@@ -24,6 +24,7 @@ export function refreshCommunityQueries(client: QueryClient) {
 
 export async function recoverMissingRatings(client: QueryClient, schedule: WatchlistSchedulePayload) {
   if (!hasWebJcourseKey()) return;
+  if (client.getQueryData([...ratingRecoveryKey, schedule.watchlistId]) === true) return;
   const codes = schedule.entries.filter(entry => !entry.allCachedCourses.some(course =>
     course.rating.count > 0 && course.rating.score > 0)).map(entry => entry.code).sort();
   if (!schedule.catalogSynced || !codes.length) return;
@@ -72,13 +73,6 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKe
     enabled: !!plan?.codeCount && (!term || !catalogQuery.isPending),
   });
   const schedule = scheduleQuery.data;
-  useEffect(() => {
-    if (!schedule || !hasJcourseKey || isTauriRuntime()) return;
-    const recover = () => { void recoverMissingRatings(client, schedule).catch(() => {}); };
-    recover();
-    window.addEventListener("online", recover);
-    return () => window.removeEventListener("online", recover);
-  }, [client, schedule, scheduleQuery.dataUpdatedAt, hasJcourseKey]);
 
   useEffect(() => () => {
     void client.cancelQueries({ queryKey: [...ratingRecoveryKey, plan?.id] });

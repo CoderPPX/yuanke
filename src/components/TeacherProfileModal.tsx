@@ -46,7 +46,7 @@ export function TeacherProfileModal({
     async function load() {
       let id = selectedId ?? target!.teacherId;
       if (!id) {
-        const name = target!.name.split(/[,，、;；\s/]+/)[0]?.replace(/[（(].*[)）]/g, "").trim();
+        const name = target!.name.split(/[,，、;；/]+/)[0]?.replace(/[（(].*[)）]/g, "").trim();
         if (!name) throw new Error("未能识别老师姓名。");
         const { items } = await api.searchTeachers(name, 1, signal);
         signal.throwIfAborted();

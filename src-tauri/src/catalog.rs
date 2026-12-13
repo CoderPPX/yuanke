@@ -111,13 +111,69 @@ fn class_slots(rows: &[LessonApi]) -> Vec<TimeSlot> {
             && row.jc.unwrap_or_default() & 0x3fff != 0
             && row.zcd.unwrap_or_default() != 0;
         if has_masks {
-            for mut slot in parse_schedule_slots("", "", "", row.xqj, row.jc, row.zcd) {
-                slot.location = room.to_owned();
+            let places = row.jxdd.as_deref().unwrap_or("");
+            let mut rooms = places
+                .split([';', '；', '\n'])
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let first = rooms.next().unwrap_or("");
+            let unique = rooms.all(|v| v == first);
+            let aligned = if !unique && room.is_empty() {
+                parse_schedule_slots(
+                    row.sksj.as_deref().unwrap_or(""),
+                    places,
+                    "",
+                    None,
+                    row.jc,
+                    row.zcd,
+                )
+            } else {
+                vec![]
+            };
+            let mut numeric: Vec<TimeSlot> = Vec::new();
+            for slot in parse_schedule_slots("", "", "", row.xqj, row.jc, row.zcd) {
+                for period in slot.start_period..=slot.end_period {
+                    let place = if !room.is_empty() {
+                        room
+                    } else if unique {
+                        first
+                    } else {
+                        let mut matches = aligned
+                            .iter()
+                            .filter(|s| {
+                                s.day == slot.day
+                                    && (s.start_period..=s.end_period).contains(&period)
+                                    && s.week_mask & slot.week_mask != 0
+                            })
+                            .map(|s| s.location.as_str());
+                        let candidate = matches.next().unwrap_or("");
+                        if matches.all(|v| v == candidate) {
+                            candidate
+                        } else {
+                            ""
+                        }
+                    };
+                    if let Some(last) = numeric
+                        .last_mut()
+                        .filter(|s| s.location == place && s.end_period + 1 == period)
+                    {
+                        last.end_period = period;
+                    } else {
+                        numeric.push(TimeSlot {
+                            start_period: period,
+                            end_period: period,
+                            location: place.to_owned(),
+                            ..slot.clone()
+                        });
+                    }
+                }
+            }
+            for slot in numeric {
                 if let Some(same) = exact.iter_mut().find(|s| {
                     s.day == slot.day
                         && s.start_period == slot.start_period
                         && s.end_period == slot.end_period
-                        && s.location == room
+                        && s.location == slot.location
                 }) {
                     same.week_mask |= slot.week_mask;
                 } else {
@@ -186,7 +242,24 @@ fn class_slots(rows: &[LessonApi]) -> Vec<TimeSlot> {
         extra.extend(runs);
     }
     exact.extend(extra);
-    exact
+    let mut result = Vec::new();
+    for (i, slot) in exact.iter().enumerate() {
+        if !exact.iter().enumerate().any(|(j, other)| {
+            i != j
+                && slot.day == other.day
+                && slot.location == other.location
+                && other.start_period <= slot.start_period
+                && other.end_period >= slot.end_period
+                && other.week_mask & slot.week_mask == slot.week_mask
+                && (j < i
+                    || other.start_period < slot.start_period
+                    || other.end_period > slot.end_period
+                    || other.week_mask != slot.week_mask)
+        }) {
+            result.push(slot.clone());
+        }
+    }
+    result
 }
 
 #[derive(Deserialize)]
@@ -410,46 +483,54 @@ pub fn parse_schedule_slots(
         if normalized.is_empty() {
             continue;
         }
-        let Some(fields) = SCHEDULE.captures(&normalized) else {
-            incomplete = true;
-            continue;
-        };
-        let day = match &fields["day"] {
-            "一" | "1" => 1,
-            "二" | "2" => 2,
-            "三" | "3" => 3,
-            "四" | "4" => 4,
-            "五" | "5" => 5,
-            "六" | "6" => 6,
-            _ => 7,
-        };
-        let weeks_text = fields
-            .name("brace")
-            .or_else(|| fields.name("paren"))
-            .map_or("", |m| m.as_str());
-        let parsed_weeks = parse_week_mask(weeks_text);
-        incomplete |= fields[0] != normalized || (!weeks_text.is_empty() && parsed_weeks.is_none());
-        for part in fields["periods"].split([',', '、']) {
-            let Some(bounds) = PERIOD_RANGE.captures(part) else {
-                incomplete = true;
-                continue;
+        let mut matched = 0;
+        for fields in SCHEDULE.captures_iter(&normalized) {
+            matched += fields[0].len();
+            let day = match &fields["day"] {
+                "一" | "1" => 1,
+                "二" | "2" => 2,
+                "三" | "3" => 3,
+                "四" | "4" => 4,
+                "五" | "5" => 5,
+                "六" | "6" => 6,
+                _ => 7,
             };
-            let start_period: u8 = bounds[1].parse().expect("one or two digits");
-            let end_period = bounds.get(2).map_or(start_period, |m| {
-                m.as_str().parse().expect("one or two digits")
-            });
-            if start_period == 0 || start_period > end_period || end_period > MAX_PERIOD {
-                incomplete = true;
-                continue;
+            let weeks_text = fields
+                .name("brace")
+                .or_else(|| fields.name("paren"))
+                .map_or("", |m| m.as_str());
+            let parsed_weeks = parse_week_mask(weeks_text);
+            incomplete |= !weeks_text.is_empty() && parsed_weeks.is_none();
+            for part in fields["periods"].split([',', '、']) {
+                let Some(bounds) = PERIOD_RANGE.captures(part) else {
+                    incomplete = true;
+                    continue;
+                };
+                let start_period: u8 = bounds[1].parse().expect("one or two digits");
+                let end_period = bounds.get(2).map_or(start_period, |m| {
+                    m.as_str().parse().expect("one or two digits")
+                });
+                if start_period == 0 || start_period > end_period || end_period > MAX_PERIOD {
+                    incomplete = true;
+                    continue;
+                }
+                slots.push(TimeSlot {
+                    day,
+                    start_period,
+                    end_period,
+                    weeks_text: weeks_text.into(),
+                    week_mask: parsed_weeks.unwrap_or(fallback_weeks),
+                    location: location(index),
+                });
             }
-            slots.push(TimeSlot {
-                day,
-                start_period,
-                end_period,
-                weeks_text: weeks_text.into(),
-                week_mask: parsed_weeks.unwrap_or(fallback_weeks),
-                location: location(index),
-            });
+        }
+        incomplete |= matched != normalized.len();
+    }
+    if !aligned && slots.len() == locations.len() && slots.len() > 1 {
+        for (s, place) in slots.iter_mut().zip(&locations) {
+            if !place.is_empty() {
+                s.location = place.to_string();
+            }
         }
     }
     if !incomplete && !slots.is_empty() {
@@ -515,7 +596,12 @@ mod tests {
         let rows: Vec<LessonApi> = serde_json::from_reader(file).unwrap();
         let lessons = aggregate_lessons(
             rows.into_iter()
-                .filter(|r| r.kch == "ECE2700J" || r.kch == "MATH1560J")
+                .filter(|r| {
+                    matches!(
+                        r.kch.as_str(),
+                        "ECE2700J" | "MATH1560J" | "ENVR9001" | "MATH4703" | "CHEM4406"
+                    )
+                })
                 .collect(),
             "2026-2027_1",
         )
@@ -537,6 +623,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
+            meetings("54B50478E62D2F52E065F8163EE1DCCC"),
+            [(5, 3, 5, 131070, "陈瑞球楼219")]
+        );
+        assert_eq!(
+            meetings("512335776499C6ECE065F8163EE1DCCC"),
+            [(1, 6, 8, 65535, "东上院100")]
+        );
+        assert_eq!(
+            meetings("512273D11146A628E065F8163EE1DCCC"),
+            [(2, 3, 4, 65535, "上院207"), (4, 1, 2, 65535, "上院207")]
+        );
+        assert_eq!(
             meetings("52B303BA8022B0F0E065F8163EE1DCCC"),
             [
                 (1, 9, 10, 16383, "东上院212"),
@@ -554,6 +652,31 @@ mod tests {
                 (4, 11, 12, 2730, "下院115"),
             ]
         );
+    }
+
+    #[test]
+    fn parses_all_expressions_per_segment_and_matches_rooms_by_time() {
+        let slots = parse_schedule_slots(
+            "周一1-2节{1-16周(单)} 周三3-4节{1-16周(双)}",
+            "",
+            "",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            slots
+                .iter()
+                .map(|s| (s.day, s.start_period, s.week_mask))
+                .collect::<Vec<_>>(),
+            [(1, 1, 0x5555), (3, 3, 0xaaaa)]
+        );
+        let rows = serde_json::from_value::<Vec<LessonApi>>(json!([{
+            "kch":"CS1001","kcmc":"课","xqj":3,"jc":12,"zcd":65535,
+            "sksj":"周一1-2节;周三3-4节","jxdd":"甲;乙"
+        }]))
+        .unwrap();
+        assert_eq!(class_slots(&rows)[0].location, "乙");
     }
 
     #[test]

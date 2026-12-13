@@ -703,6 +703,105 @@ pub async fn remove_code_from_watchlist(
 }
 
 #[tauri::command]
+pub async fn remove_codes_from_watchlist(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+    codes: Vec<String>,
+    expected_term_id: Option<String>,
+) -> Result<WatchlistDetail, String> {
+    Ok(app.db(|db| db.remove_codes(&watchlist_id, &codes, expected_term_id.as_deref()))?)
+}
+
+#[tauri::command]
+pub async fn duplicate_watchlist(
+    app: AppStateRef<'_>,
+    source_id: String,
+    name: String,
+) -> Result<WatchlistSummary, String> {
+    if app
+        .secrets
+        .redaction_keys()?
+        .iter()
+        .any(|key| name.contains(key))
+    {
+        return Err(AppError::Input("方案名称不能包含已配置的 API Key").into());
+    }
+    Ok(app.db(|db| db.duplicate_watchlist(&source_id, &name))?)
+}
+
+#[tauri::command]
+pub async fn save_trial_snapshot(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+    overwrite: Option<bool>,
+) -> Result<TrialSnapshot, String> {
+    Ok(app.db(|db| db.save_trial_snapshot(&watchlist_id, overwrite.unwrap_or(false)))?)
+}
+
+#[tauri::command]
+pub async fn get_trial_snapshot(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+) -> Result<Option<TrialSnapshot>, String> {
+    Ok(app.db(|db| db.get_trial_snapshot(&watchlist_id))?)
+}
+
+#[tauri::command]
+pub async fn delete_trial_snapshot(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+) -> Result<(), String> {
+    Ok(app.db(|db| db.delete_trial_snapshot(&watchlist_id))?)
+}
+
+#[tauri::command]
+pub async fn get_lottery_audit(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+) -> Result<Option<LotteryAuditState>, String> {
+    Ok(app.db(|db| db.get_lottery_audit(&watchlist_id))?)
+}
+
+#[tauri::command]
+pub async fn save_lottery_audit(
+    app: AppStateRef<'_>,
+    state: LotteryAuditState,
+) -> Result<LotteryAuditState, String> {
+    Ok(app.db(|db| db.save_lottery_audit(state))?)
+}
+
+#[tauri::command]
+pub async fn apply_lottery_audit_to_plan(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+    options: Option<LotteryAuditOptions>,
+) -> Result<LotteryAuditResult, String> {
+    Ok(app.db(|db| {
+        db.apply_lottery_audit_to_plan(
+            &watchlist_id,
+            options.and_then(|o| o.add_dropped_to_rush).unwrap_or(false),
+        )
+    })?)
+}
+
+#[tauri::command]
+pub async fn get_rush_plan(
+    app: AppStateRef<'_>,
+    watchlist_id: String,
+    term_id: Option<String>,
+) -> Result<RushPlanState, String> {
+    Ok(app.db(|db| db.get_rush_plan(&watchlist_id, term_id.as_deref()))?)
+}
+
+#[tauri::command]
+pub async fn save_rush_plan(
+    app: AppStateRef<'_>,
+    state: RushPlanState,
+) -> Result<RushPlanState, String> {
+    Ok(app.db(|db| db.save_rush_plan(state))?)
+}
+
+#[tauri::command]
 pub async fn get_watchlist_detail(
     state: AppStateRef<'_>,
     watchlist_id: String,
@@ -1013,10 +1112,20 @@ pub async fn set_watchlist_pick(
     code: String,
     term_id: String,
     jxb_id: Option<String>,
+    expected_pick: Option<String>,
 ) -> Result<(), String> {
     validate_term_id(&term_id)?;
     let code = normalize_code(&code);
-    Ok(state.db(|db| db.set_watchlist_pick(&watchlist_id, &code, &term_id, jxb_id.as_deref()))?)
+    Ok(state.db(|db| match expected_pick {
+        Some(ref expected) => db.set_pick_if_unchanged(
+            &watchlist_id,
+            &code,
+            &term_id,
+            jxb_id.as_deref(),
+            Some(expected),
+        ),
+        None => db.set_watchlist_pick(&watchlist_id, &code, &term_id, jxb_id.as_deref()),
+    })?)
 }
 
 #[tauri::command]
@@ -1207,6 +1316,7 @@ where
     const MAX_PAGES: i64 = 20;
     let mut courses = BTreeMap::new();
     let mut fetched = 0;
+    let mut expected_total = None;
     for page_number in 1..=MAX_PAGES {
         let page = fetch_page(page_number).await?;
         if page.page.is_some_and(|n| n != page_number) || page.total.is_some_and(|n| n < 0) {
@@ -1219,7 +1329,11 @@ where
                 courses.insert(item.id, item);
             }
         }
-        if count == 0 || page.total.is_some_and(|total| fetched >= total) {
+        expected_total = expected_total.max(page.total);
+        if count == 0 && expected_total.is_some_and(|total| fetched < total) {
+            return Err(AppError::Response);
+        }
+        if count == 0 || expected_total.is_some_and(|total| fetched >= total) {
             return Ok(courses.into_values().collect());
         }
     }
@@ -1328,6 +1442,37 @@ pub async fn fetch_reviews_for_courses(
 pub fn cancel_sync(state: AppStateRef<'_>) -> Result<(), String> {
     state.limiter.cancel();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn load_course_reviews_page(
+    state: AppStateRef<'_>,
+    course_id: i64,
+    page: i64,
+    order_by: String,
+) -> Result<CourseReviewsPage, String> {
+    let order = order_by.strip_prefix('-').unwrap_or(&order_by);
+    if course_id <= 0
+        || !(1..=9007199254740991).contains(&page)
+        || order.len() > 64
+        || !order.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !order.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("评价页码或排序参数无效。".into());
+    }
+    let key = state.jcourse_key()?;
+    let result = state
+        .api
+        .get_course_reviews_page(state.session(&key, false), course_id, &order_by, PAGE_SIZE, page)
+        .await?;
+    Ok(CourseReviewsPage {
+        page,
+        page_size: PAGE_SIZE,
+        total: result
+            .total
+            .unwrap_or((page - 1) * PAGE_SIZE + result.items.len() as i64),
+        items: result.items.into_iter().map(ReviewItem::from).collect(),
+    })
 }
 
 #[tauri::command]
@@ -1808,6 +1953,20 @@ mod tests {
         assert!(db.course(116).unwrap().is_some());
         assert!(db.course(117).unwrap().is_none());
         assert!(fresh(&db.setting(key).unwrap().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn premature_empty_page_is_not_a_successful_sync() {
+        let result = fetch_code_courses("CS1501", |page| async move {
+            let body = if page == 1 {
+                json!({"total":2,"items":[{"id":1,"code":"CS1501","name":"课程"}]})
+            } else {
+                json!({"items":[]})
+            };
+            Ok(serde_json::from_value(body).unwrap())
+        })
+        .await;
+        assert!(matches!(result, Err(AppError::Response)));
     }
 
     #[tokio::test]

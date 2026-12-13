@@ -109,7 +109,7 @@ test("两处同时编辑不同方案均可保存，替换专业提交失败会�
   assert.deepEqual(replaced.picks, {});
 });
 
-test("导出与导入共用数量、名称和总长度上限，超出时整段拒绝", async t => {
+test("同步限制数量与总长度，导出截断超长名称，导入拒绝超长名称", async t => {
   const rawPlans = t.mock.method(api, "readSyncPlans");
   const stars = t.mock.method(api, "readStarIds");
   const codes = Array.from({ length: 121 }, (_, i) => "CS" + (1000 + i));
@@ -134,7 +134,12 @@ test("导出与导入共用数量、名称和总长度上限，超出时整段�
   await check(Array(21).fill(basePlan), [], /20 个方案/);
   await check([{ ...basePlan, c: codes }], [], /120 个课号/);
   await check([basePlan], ids, /300 个星标/);
-  await check([{ ...basePlan, n: "名".repeat(41) }], [], /40 个字符/);
+  const longName = "名".repeat(39) + "😀余";
+  rawPlans.mock.mockImplementation(async () => [longName, "短"].map(name =>
+    ({ name, termId: term, groupName: "", codes: [], picks: {} })));
+  stars.mock.mockImplementation(async () => []);
+  assert.deepEqual(readSyncToken((await exportSyncToken()).token).plans.map(p => p.n), ["名".repeat(39) + "😀", "短"]);
+  assert.throws(() => readSyncToken(pack(bundle([{ ...basePlan, n: longName }]))), /40 个字符/);
   await check([{ ...basePlan, g: "组".repeat(61) }], [], /60 个字符/);
   await check([{ ...basePlan, p: { CS1501: "班".repeat(18000) } }], [], /65536/);
   stars.mock.mockImplementation(async () => { throw new Error("读取失败"); });
@@ -217,6 +222,9 @@ test("评价正文、学期和评分一同更新，过期刷新失败或提交�
 test("对比包按需获取评价，缺课与重复课号不会虚增课程数；没有正文时不调用 AI", async t => {
   await configureJcourseKey(t, api);
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 404 }));
+  // The previous test's key and derived data have been cleared.
+  db.stores.get("courses").set(7001, { id: 7001, code: "CS7001", name: "课程", rating: { count: 1, avg: 5, score: 5 } });
+  db.stores.get("reviews").set(7001, { reviews: [{ id: 1, content: "不错" }] });
   const params = { courseIds: [7001, 7001, 99999], ensureReviews: false };
   const pack = await api.generateAiChatPack(params);
   assert.deepEqual([pack.courseCount, pack.reviewCount, pack.missingReviewCourseIds], [1, 1, [99999]]);

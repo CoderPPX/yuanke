@@ -7,6 +7,7 @@ import {
   BookMarked,
   Check,
   FolderKanban,
+  Loader2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,11 +22,13 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
 import { buildDisambiguatedPlanLabels } from "@/lib/timetable";
+import { computeReviewOverlapGroups } from "@/lib/planReview";
 import { cn } from "@/lib/utils";
 import { onWebConnectionChange, hasWebJcourseKey } from "@/lib/webApi";
 import { refreshCommunityQueries, useWatchlistSchedule } from "@/lib/watchlistQueries";
 import type { CourseItem, SyncProgressEvent } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
+import { CommunityKeyModal } from "@/components/CommunityKeyGuide";
 import type { TeacherLookupTarget } from "@/components/TeacherProfileModal";
 import { Input, YuanKeLogo } from "@/components/ui/primitives";
 import { checkWebVersion, startWebVersionMonitor } from "@/lib/webVersionCheck";
@@ -50,6 +53,13 @@ const TeacherProfileModal = React.lazy(() =>
   import("@/components/TeacherProfileModal").then(m => ({ default: m.TeacherProfileModal }))
 );
 const SyncTransferModal = React.lazy(loadSyncTransferModal);
+
+type PendingCommunityAction =
+  | { kind: "none" }
+  | { kind: "course"; courseId: number }
+  | { kind: "teacher"; target: TeacherLookupTarget }
+  | { kind: "code"; watchlistId: string; termId: string | null; code: string; teacherName: string; jxbId: string }
+  | { kind: "sync"; watchlistId: string; codes: string[] | null; forceRefresh: boolean };
 
 const prefetchTab = (id: NavTab) => {
   if (id === "search") void loadSearchPage();
@@ -91,6 +101,7 @@ export default function App() {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const sidebarToggleRef = React.useRef<HTMLButtonElement | null>(null);
   const [activeWatchlistId, setActiveWatchlistId] = React.useState<string | null>(() => {
     try {
       return localStorage.getItem(ACTIVE_WATCHLIST_KEY);
@@ -115,6 +126,44 @@ export default function App() {
   // Zero-server cross-device sync modal
   const [syncModalOpen, setSyncModalOpen] = React.useState(false);
   const [initialSyncToken, setInitialSyncToken] = React.useState("");
+
+  // On-demand in-place community key connect modal
+  const [keyModal, setKeyModal] = React.useState<{
+    courseId?: number;
+    teacherId?: number | null;
+    searchQuery?: string;
+    contextLabel?: string;
+    pending: PendingCommunityAction;
+  } | null>(null);
+  const [keyToast, setKeyToast] = React.useState<{
+    tone: "ok" | "loading" | "warn";
+    text: string;
+  } | null>(null);
+  const [loadingRatingCode, setLoadingRatingCode] = React.useState<string | null>(null);
+  const keyToastTimerRef = React.useRef<number | null>(null);
+
+  const showKeyToast = React.useCallback(
+    (tone: "ok" | "loading" | "warn", text: string, autoHideMs?: number) => {
+      if (keyToastTimerRef.current) {
+        window.clearTimeout(keyToastTimerRef.current);
+        keyToastTimerRef.current = null;
+      }
+      setKeyToast({ tone, text });
+      if (autoHideMs && typeof window !== "undefined") {
+        keyToastTimerRef.current = window.setTimeout(() => {
+          setKeyToast(null);
+          keyToastTimerRef.current = null;
+        }, autoHideMs);
+      }
+    },
+    []
+  );
+  React.useEffect(
+    () => () => {
+      if (keyToastTimerRef.current) window.clearTimeout(keyToastTimerRef.current);
+    },
+    []
+  );
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -215,9 +264,13 @@ export default function App() {
     });
   }, [queryClient]);
   const hasJcourseKey = isTauriRuntime() ? !!statusQuery.data?.jcourseKey.configured : hasWebJcourseKey();
+  const keyModalRef = React.useRef(keyModal);
+  keyModalRef.current = keyModal;
+  const prevHasJcourseKeyRef = React.useRef(hasJcourseKey);
+  const keyConnectHandledRef = React.useRef(false);
   const { catalogQuery, schedule, recovering } = useWatchlistSchedule(activeWatchlist, hasJcourseKey);
 
-  // Compute live sidebar plan stats (credits, picked courses, conflicts)
+  // Compute live sidebar plan stats (credits, picked courses, conflicts & unpicked overlaps)
   const planStats = React.useMemo(() => {
     const entries = schedule?.entries ?? [];
     let pickedCount = 0;
@@ -231,11 +284,13 @@ export default function App() {
         if (picked.conflictsWith.length > 0) conflictCount += 1;
       }
     }
+    const overlapGroupCount = schedule ? computeReviewOverlapGroups(schedule).length : 0;
     return {
       totalCodes: activeWatchlist?.codeCount ?? 0,
       pickedCount,
       totalCredits,
       conflictCount,
+      overlapGroupCount,
     };
   }, [schedule, activeWatchlist?.codeCount]);
 
@@ -274,6 +329,15 @@ export default function App() {
 
   const handleDeleteWatchlist = async (id: string) => {
     if (!watchlistsQuery.data || watchlistsQuery.data.length <= 1) return;
+    const target = watchlistsQuery.data.find((w) => w.id === id);
+    if (
+      target &&
+      target.codeCount > 0 &&
+      typeof window !== "undefined" &&
+      !window.confirm(`确定删除选课方案「${target.name}」（含 ${target.codeCount} 门课）吗？此操作无法撤销。`)
+    ) {
+      return;
+    }
     try {
       await api.deleteWatchlist(id);
       const remaining = watchlistsQuery.data.filter((w) => w.id !== id);
@@ -286,15 +350,233 @@ export default function App() {
     }
   };
 
-  const ratingStatus = hasJcourseKey ? "评分已就绪" : "填写 Key 开启评分";
+  const ratingStatus = hasJcourseKey ? "评分已就绪" : "连接选课社区";
   const activeAiConfigured = !!aiConfigQuery.data?.providers.find(
     (p) => p.provider === aiConfigQuery.data?.activeProvider
   )?.keyStatus.configured;
   const starredCount = starredQuery.data?.length ?? 0;
 
+  const invalidatePlanRatings = React.useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["watchlists"] }),
+        queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] }),
+        queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }),
+        queryClient.invalidateQueries({ queryKey: ["cache-stats"] }),
+      ]),
+    [queryClient]
+  );
+
+  const syncPlanRatingsInBackground = React.useCallback(
+    (watchlistId: string, codes: string[] | null = null, forceRefresh = false) => {
+      void api
+        .syncWatchlistCodes(watchlistId, codes, forceRefresh)
+        .then(async (res) => {
+          await invalidatePlanRatings();
+          if (res.pausedByRateLimit) {
+            showKeyToast("warn", res.errorMessage || "请求较频繁，已暂停同步，请稍后重试。", 4500);
+          } else if (res.processed > 0) {
+            showKeyToast("ok", `已同步 ${res.processed} 门课评分，课表已更新`, 3200);
+          } else if (res.skippedCached > 0 && res.failed === 0) {
+            showKeyToast("ok", "已连接选课社区，评分已就绪", 2600);
+          }
+        })
+        .catch(() => {
+          showKeyToast("warn", "部分评分暂未同步完成，可点击「同步评分」重试。", 4000);
+        });
+    },
+    [invalidatePlanRatings, showKeyToast]
+  );
+
+  const syncSingleCourseAndOpen = React.useCallback(
+    async (
+      watchlistId: string,
+      termId: string | null,
+      code: string,
+      teacherName: string,
+      jxbId: string,
+      alsoSyncRest = false
+    ) => {
+      setLoadingRatingCode(code);
+      showKeyToast(
+        "loading",
+        alsoSyncRest
+          ? `已连接选课社区 · 正在打开 ${code} 评分与评价…`
+          : `正在读取 ${code} 的评分与评价…`
+      );
+      try {
+        const res = await api.syncWatchlistCodes(watchlistId, [code], false);
+        await invalidatePlanRatings();
+        const fresh = await api.getWatchlistSchedule(watchlistId, termId);
+        const entry = fresh.entries.find((e) => e.code === code);
+        const matched =
+          entry?.offeredClasses.find((oc) => oc.lesson.jxbId === jxbId)?.matchedCourse ??
+          entry?.allCachedCourses.find((c) => c.mainTeacher?.name === teacherName) ??
+          entry?.allCachedCourses[0] ??
+          null;
+        if (matched) {
+          setDetailCourseId(matched.id);
+          showKeyToast(
+            "ok",
+            alsoSyncRest ? `已打开 ${code} · 其余课程评分正在后台同步` : `已加载 ${code} 评分`,
+            2600
+          );
+        } else if (teacherName && teacherName !== "待定教师") {
+          setTeacherTarget({ name: teacherName, teacherId: null });
+          showKeyToast("ok", `已打开 ${teacherName} 老师主页`, 2400);
+        } else if (res.errorMessage) {
+          showKeyToast("warn", res.errorMessage, 4000);
+        } else {
+          showKeyToast("warn", `选课社区暂未收录 ${code} 的评分记录`, 3500);
+        }
+        if (alsoSyncRest) {
+          syncPlanRatingsInBackground(watchlistId, null, false);
+        }
+      } catch {
+        showKeyToast("warn", `暂时无法读取 ${code} 的评分，请稍后重试。`, 4000);
+      } finally {
+        setLoadingRatingCode((cur) => (cur === code ? null : cur));
+      }
+    },
+    [invalidatePlanRatings, showKeyToast, syncPlanRatingsInBackground]
+  );
+
+  const handleOpenCourseGuarded = (courseId: number) => {
+    if (hasJcourseKey) {
+      setDetailCourseId(courseId);
+      return;
+    }
+    setKeyModal({
+      courseId,
+      contextLabel: "这门课的评分与评价",
+      pending: { kind: "course", courseId },
+    });
+  };
+
+  const handleOpenTeacherGuarded = (name: string, teacherId?: number | null) => {
+    const target: TeacherLookupTarget = { name, teacherId };
+    if (hasJcourseKey) {
+      setTeacherTarget(target);
+      return;
+    }
+    setKeyModal({
+      teacherId,
+      searchQuery: name,
+      contextLabel: `${name} 老师的评分与历史课程`,
+      pending: { kind: "teacher", target },
+    });
+  };
+
+  const handleRequestCourseRating = (code: string, teacherName: string, jxbId: string) => {
+    if (!activeWatchlist) return;
+    if (hasJcourseKey) {
+      void syncSingleCourseAndOpen(
+        activeWatchlist.id,
+        schedule?.termId ?? activeWatchlist.termId ?? null,
+        code,
+        teacherName,
+        jxbId
+      );
+      return;
+    }
+    setKeyModal({
+      searchQuery: teacherName && teacherName !== "待定教师" ? `${code} ${teacherName}` : code,
+      contextLabel: `${code}${teacherName && teacherName !== "待定教师" ? `（${teacherName}）` : ""}的评分与趋势`,
+      pending: {
+        kind: "code",
+        watchlistId: activeWatchlist.id,
+        termId: schedule?.termId ?? activeWatchlist.termId ?? null,
+        code,
+        teacherName,
+        jxbId,
+      },
+    });
+  };
+
+  const handleRequestSyncWithKey = (codes: string[] | null, forceRefresh: boolean) => {
+    if (!activeWatchlist) return;
+    setKeyModal({
+      searchQuery: codes?.length === 1 ? codes[0] : undefined,
+      contextLabel: "课程评分与评价",
+      pending: { kind: "sync", watchlistId: activeWatchlist.id, codes, forceRefresh },
+    });
+  };
+
+  const handleKeyConnected = () => {
+    const action = keyModal?.pending;
+    keyConnectHandledRef.current = true;
+    setKeyModal(null);
+    const activeId = activeWatchlist?.id ?? null;
+    const activeHasCourses = (activeWatchlist?.codeCount ?? 0) > 0;
+    if (!action || action.kind === "none") {
+      if (activeId && activeHasCourses) {
+        showKeyToast("loading", "已连接选课社区 · 正在同步本学期课表评分…");
+        syncPlanRatingsInBackground(activeId, null, false);
+      } else {
+        showKeyToast("ok", "已连接选课社区 · 评分与评价已开启", 3000);
+      }
+      return;
+    }
+    if (action.kind === "course") {
+      setDetailCourseId(action.courseId);
+      showKeyToast("ok", "已连接选课社区 · 正在打开课程评价", 2800);
+      if (activeId && activeHasCourses) syncPlanRatingsInBackground(activeId, null, false);
+    } else if (action.kind === "teacher") {
+      setTeacherTarget(action.target);
+      showKeyToast("ok", "已连接选课社区 · 正在打开老师评分", 2800);
+      if (activeId && activeHasCourses) syncPlanRatingsInBackground(activeId, null, false);
+    } else if (action.kind === "code") {
+      void syncSingleCourseAndOpen(
+        action.watchlistId,
+        action.termId,
+        action.code,
+        action.teacherName,
+        action.jxbId,
+        true
+      );
+    } else if (action.kind === "sync") {
+      showKeyToast("loading", "已连接选课社区 · 正在同步课表评分…");
+      syncPlanRatingsInBackground(action.watchlistId, action.codes, action.forceRefresh);
+    }
+  };
+
+  // When the user saves their API key from SettingsPage or inline CommunityKeyGuide (outside CommunityKeyModal),
+  // immediately confirm connection and kick off live rating sync for the active timetable.
+  React.useEffect(() => {
+    const prev = prevHasJcourseKeyRef.current;
+    prevHasJcourseKeyRef.current = hasJcourseKey;
+    if (!hasJcourseKey) {
+      keyConnectHandledRef.current = false;
+      return;
+    }
+    if (!prev && hasJcourseKey) {
+      if (keyConnectHandledRef.current || keyModalRef.current) {
+        keyConnectHandledRef.current = false;
+        return;
+      }
+      if (activeWatchlist && activeWatchlist.codeCount > 0) {
+        showKeyToast("loading", "已连接选课社区 · 正在同步本学期课表评分…");
+        syncPlanRatingsInBackground(activeWatchlist.id, null, false);
+      } else {
+        showKeyToast("ok", "已连接选课社区 · 评分与评价已开启", 3000);
+      }
+    }
+  }, [hasJcourseKey, activeWatchlist, showKeyToast, syncPlanRatingsInBackground]);
+
+  React.useEffect(() => {
+    if (!sidebarCollapsed || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest("[data-plan-sidebar]")) {
+      sidebarToggleRef.current?.focus();
+    }
+  }, [sidebarCollapsed]);
+
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        if (window.innerWidth < 1024) return;
+        if (document.documentElement.classList.contains("yuanke-overlay-open")) return;
         const el = e.target as HTMLElement | null;
         if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
           return;
@@ -388,7 +670,6 @@ export default function App() {
                 label: "偏好设置",
                 icon: Settings,
                 badge: null,
-                dot: !hasJcourseKey,
               },
             ].map((item) => {
               const Icon = item.icon;
@@ -416,7 +697,6 @@ export default function App() {
                       {item.badge}
                     </span>
                   )}
-                  {item.dot && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
                 </button>
               );
             })}
@@ -569,7 +849,12 @@ export default function App() {
                 ) : planStats.conflictCount > 0 ? (
                   <span className="inline-flex items-center gap-1 text-bad">
                     <AlertTriangle className="h-3 w-3" />
-                    {planStats.conflictCount} 门课冲突
+                    {planStats.conflictCount} 门已定冲突
+                  </span>
+                ) : planStats.overlapGroupCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 text-warn">
+                    <AlertTriangle className="h-3 w-3" />
+                    {planStats.overlapGroupCount} 组撞课
                   </span>
                 ) : (
                   <span className="text-ok">无时间冲突</span>
@@ -600,14 +885,17 @@ export default function App() {
         <div className="mt-auto border-t border-border p-3 space-y-1.5">
           <button
             type="button"
-            onClick={openKeySettings}
+            onClick={() => {
+              if (hasJcourseKey) openKeySettings();
+              else setKeyModal({ contextLabel: "老师评分、评价与趋势", pending: { kind: "none" } });
+            }}
             className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-secondary hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer transition-colors"
           >
             <span className="flex items-center gap-2 truncate">
               <span
                 className={cn(
                   "h-2 w-2 shrink-0 rounded-full",
-                  hasJcourseKey ? "bg-ok" : "bg-accent"
+                  hasJcourseKey ? "bg-ok" : "bg-muted/45"
                 )}
               />
               <span className="truncate">
@@ -667,31 +955,20 @@ export default function App() {
           className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/95 px-3.5 lg:px-5"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              aria-expanded={!sidebarCollapsed}
-              title={sidebarCollapsed ? "展开侧边栏（Ctrl / ⌘ + B）" : "收起侧边栏以扩大课表视野（Ctrl / ⌘ + B）"}
-              className={cn(
-                "hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.98] cursor-pointer",
-                sidebarCollapsed
-                  ? "border-border bg-surface-subtle text-foreground shadow-[var(--shadow-control)] hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent"
-                  : "border-border/80 bg-surface-subtle/55 text-secondary hover:border-border hover:bg-surface-subtle hover:text-foreground"
-              )}
-            >
-              {sidebarCollapsed ? (
-                <>
-                  <YuanKeLogo size={18} />
-                  <PanelLeftOpen className="h-3.5 w-3.5" />
-                  <span>展开侧栏</span>
-                </>
-              ) : (
-                <>
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                  <span>收起侧栏</span>
-                </>
-              )}
-            </button>
+            {sidebarCollapsed && (
+              <button
+                ref={sidebarToggleRef}
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                aria-expanded={false}
+                title="展开侧边栏（Ctrl / ⌘ + B）"
+                className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-foreground shadow-[var(--shadow-control)] transition-[background-color,border-color,color,transform] duration-150 hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent active:scale-[0.98] cursor-pointer"
+              >
+                <YuanKeLogo size={18} />
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+                <span>展开侧栏</span>
+              </button>
+            )}
             <div className="lg:hidden shrink-0">
               <YuanKeLogo size={24} />
             </div>
@@ -784,7 +1061,7 @@ export default function App() {
         <div className="flex-1 px-3.5 py-4 pb-20 lg:px-6 lg:py-5 lg:pb-5">
           {tab === "watchlist" && watchlistsQuery.isError && (
             <div role="status" className="p-4 text-sm text-secondary">
-              暂时无法读取本机课表，请关闭其他源课标签页后重试。
+              暂时无法读取本机课表，请重试或检查浏览器存储权限。
               <button className="ml-2 text-accent" onClick={() => watchlistsQuery.refetch()}>重新读取</button>
             </div>
           )}
@@ -795,10 +1072,15 @@ export default function App() {
               recovering={recovering}
               schedule={schedule}
               activeWatchlistId={activeWatchlist?.id ?? null}
+              plans={watchlistsQuery.data ?? []}
+              onSelectPlan={setActiveWatchlistId}
               hasJcourseKey={hasJcourseKey}
+              loadingRatingCode={loadingRatingCode}
               syncProgress={syncProgress}
-              onOpenCourse={setDetailCourseId}
-              onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
+              onOpenCourse={handleOpenCourseGuarded}
+              onOpenTeacher={handleOpenTeacherGuarded}
+              onRequestCourseRating={handleRequestCourseRating}
+              onRequestSyncWithKey={handleRequestSyncWithKey}
               onCompareCourses={setCompareCourses}
               onOpenSettings={openKeySettings}
               onGoSearch={() => setTab("search")}
@@ -813,7 +1095,7 @@ export default function App() {
                 onModeChange={setSearchMode}
                 activeWatchlistId={activeWatchlist?.id ?? null}
                 hasJcourseKey={hasJcourseKey}
-                onOpenCourse={setDetailCourseId}
+                onOpenCourse={handleOpenCourseGuarded}
                 onCompareCourses={setCompareCourses}
                 onOpenSettings={openKeySettings}
               />
@@ -823,7 +1105,7 @@ export default function App() {
               <StarredPage
                 hasJcourseKey={hasJcourseKey}
                 onOpenSettings={openKeySettings}
-                onOpenCourse={setDetailCourseId}
+                onOpenCourse={handleOpenCourseGuarded}
                 onCompareCourses={setCompareCourses}
               />
             )}
@@ -955,6 +1237,52 @@ export default function App() {
             }}
           />
         </LazyOverlay>
+      )}
+
+      {keyToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={cn(
+            "view-enter fixed top-14 left-1/2 z-45 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium shadow-lg",
+            keyToast.tone === "ok" && "border-ok/35 bg-surface text-ok",
+            keyToast.tone === "loading" && "border-accent/35 bg-surface text-foreground",
+            keyToast.tone === "warn" && "border-warn/35 bg-surface text-warn"
+          )}
+        >
+          {keyToast.tone === "loading" ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+          ) : keyToast.tone === "ok" ? (
+            <Check className="h-3.5 w-3.5 shrink-0 text-ok" />
+          ) : (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" />
+          )}
+          <span className="truncate">{keyToast.text}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setKeyToast(null)}
+            className="ml-1 rounded-full p-0.5 text-muted hover:text-foreground cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {keyModal && (
+        <CommunityKeyModal
+          open
+          courseId={keyModal.courseId}
+          teacherId={keyModal.teacherId}
+          searchQuery={keyModal.searchQuery}
+          contextLabel={keyModal.contextLabel}
+          onClose={() => setKeyModal(null)}
+          onConnected={handleKeyConnected}
+          onOpenSettings={() => {
+            setKeyModal(null);
+            openKeySettings();
+          }}
+        />
       )}
 
     </div>

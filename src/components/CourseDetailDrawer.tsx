@@ -26,7 +26,13 @@ import {
 } from "@/lib/tauri";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
-import type { CourseItem } from "@/types/ipc";
+import type {
+  CourseDetailPayload,
+  CourseItem,
+  ReviewItem,
+  WatchlistDetail,
+  WatchlistSchedulePayload,
+} from "@/types/ipc";
 import { Badge, Button, Card, Input, Select, useOverlay } from "@/components/ui/primitives";
 import { RatingBadge, RatingDistributionBars } from "@/components/RatingBadge";
 import { MarkdownView } from "@/components/MarkdownView";
@@ -84,9 +90,17 @@ export function CourseDetailDrawer({
   const viewSignal = useViewSignal();
   const queryClient = useQueryClient();
   const [sortBy, setSortBy] = React.useState<"likes" | "latest">("likes");
+  const [pendingSort, setPendingSort] = React.useState<"likes" | "latest" | null>(null);
   const [starFilter, setStarFilter] = React.useState<"all" | "5" | "4" | "low">("all");
   const [semesterFilter, setSemesterFilter] = React.useState<string>("all");
   const [keyword, setKeyword] = React.useState("");
+  const [pagedReviews, setPagedReviews] = React.useState<ReviewItem[] | null>(null);
+  const [reviewPage, setReviewPage] = React.useState(1);
+  const [hasMoreReviews, setHasMoreReviews] = React.useState(false);
+  const [reviewsTotal, setReviewsTotal] = React.useState<number | null>(null);
+  const [loadingReviewsPage, setLoadingReviewsPage] = React.useState(false);
+  const [reviewsPageError, setReviewsPageError] = React.useState<string | null>(null);
+  const reviewsPageReqRef = React.useRef<AbortController | null>(null);
 
   const [aiContent, setAiContent] = React.useState("");
   const [aiModelLabel, setAiModelLabel] = React.useState<string | null>(null);
@@ -102,13 +116,63 @@ export function CourseDetailDrawer({
   React.useEffect(() => () => refreshRequest.current?.abort(), [courseId, hasJcourseKey]);
   const activeReqRef = React.useRef<string | null>(null);
 
-  const { data: result, isLoading, isFetching, error, refetch } = useQuery({
+  const placeholderPayload = React.useMemo<CourseDetailPayload | undefined>(() => {
+    if (courseId === null || !hasJcourseKey) return undefined;
+    let found: CourseItem | null = null;
+    const sameCode: CourseItem[] = [];
+    for (const [, sched] of queryClient.getQueriesData<WatchlistSchedulePayload>({
+      queryKey: ["watchlist-schedule"],
+    })) {
+      if (!sched) continue;
+      for (const entry of sched.entries) {
+        const match = entry.allCachedCourses.find((c) => c.id === courseId);
+        if (match) {
+          found = match;
+          for (const c of entry.allCachedCourses) {
+            if (c.id !== courseId) sameCode.push(c);
+          }
+          break;
+        }
+      }
+      if (found) break;
+    }
+    if (!found) {
+      for (const [, det] of queryClient.getQueriesData<WatchlistDetail>({
+        queryKey: ["watchlist-detail"],
+      })) {
+        if (!det) continue;
+        for (const g of det.groups) {
+          const match = g.courses.find((c) => c.id === courseId);
+          if (match) {
+            found = match;
+            for (const c of g.courses) {
+              if (c.id !== courseId) sameCode.push(c);
+            }
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+    if (!found) return undefined;
+    return {
+      course: found,
+      reviews: [],
+      trends: [],
+      sameCodeCourses: sameCode.sort((a, b) => b.rating.score - a.rating.score),
+      offeredSemesters: found.lastSemester ? [found.lastSemester] : [],
+      aiSummary: null,
+    };
+  }, [courseId, hasJcourseKey, queryClient]);
+
+  const { data: result, isLoading, isFetching, isPlaceholderData, error, refetch } = useQuery({
     queryKey: ["course-detail", courseId],
     queryFn: async ({ signal }) => {
       const detail = await api.getCourseDetail(courseId!, false, signal);
       if (detail.course.starred) void queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
       return detail;
     },
+    placeholderData: placeholderPayload,
     enabled: courseId !== null && hasJcourseKey,
   });
 
@@ -116,13 +180,99 @@ export function CourseDetailDrawer({
 
   React.useEffect(() => {
     activeReqRef.current = null;
+    reviewsPageReqRef.current?.abort();
     setStreaming(false);
     setAiError(null);
     setRefreshError(null);
+    setSortBy("likes");
+    setPendingSort(null);
     setSemesterFilter("all");
     setStarFilter("all");
     setKeyword("");
+    setPagedReviews(null);
+    setReviewPage(1);
+    setHasMoreReviews(false);
+    setReviewsTotal(null);
+    setLoadingReviewsPage(false);
+    setReviewsPageError(null);
   }, [courseId]);
+
+  React.useEffect(() => {
+    if (!data) return;
+    if (sortBy === "likes" && pagedReviews === null) {
+      setReviewsTotal(data.course.rating.count || data.reviews.length);
+      setHasMoreReviews(
+        data.reviews.length > 0 &&
+          data.course.rating.count > data.reviews.length
+      );
+    }
+  }, [data, sortBy, pagedReviews]);
+
+  const fetchReviewsPage = React.useCallback(
+    async (nextSort: "likes" | "latest", page: number, append: boolean) => {
+      if (!courseId || !hasJcourseKey) return;
+      reviewsPageReqRef.current?.abort();
+      const controller = new AbortController();
+      reviewsPageReqRef.current = controller;
+      setLoadingReviewsPage(true);
+      setReviewsPageError(null);
+      if (!append) setPendingSort(nextSort);
+      try {
+        const orderBy = nextSort === "latest" ? "created_at" : "like_count";
+        const res = await api.loadCourseReviewsPage(courseId, page, orderBy, controller.signal);
+        if (controller.signal.aborted) return;
+        setSortBy(nextSort);
+        setReviewPage(res.page);
+        setHasMoreReviews(res.items.length > 0 && res.page * res.pageSize < res.total);
+        setReviewsTotal(res.total);
+        setPagedReviews((prev) => {
+          const base = append ? (prev ?? data?.reviews ?? []) : [];
+          const seen = new Set(base.map((r) => r.id));
+          const merged = [...base];
+          for (const item of res.items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setReviewsPageError(extractErrorMessage(e));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingReviewsPage(false);
+          setPendingSort(null);
+        }
+      }
+    },
+    [courseId, hasJcourseKey, data?.reviews]
+  );
+
+  React.useEffect(() => () => reviewsPageReqRef.current?.abort(), [courseId, hasJcourseKey]);
+
+  const handleSortChange = (next: "likes" | "latest") => {
+    if (next === sortBy && pendingSort === null) return;
+    setReviewsPageError(null);
+    if (next === "likes") {
+      reviewsPageReqRef.current?.abort();
+      setLoadingReviewsPage(false);
+      setPendingSort(null);
+      setSortBy("likes");
+      setReviewPage(1);
+      setPagedReviews(null);
+      if (data) {
+        setReviewsTotal(data.course.rating.count || data.reviews.length);
+        setHasMoreReviews(
+          data.reviews.length > 0 && data.course.rating.count > data.reviews.length
+        );
+      }
+    } else {
+      void fetchReviewsPage("latest", 1, false);
+    }
+  };
 
   React.useEffect(() => {
     if (data?.aiSummary) {
@@ -170,6 +320,9 @@ export function CourseDetailDrawer({
   const handleForceRefresh = async () => {
     if (!courseId || refreshing) return;
     const targetId = courseId;
+    reviewsPageReqRef.current?.abort();
+    setLoadingReviewsPage(false);
+    setPendingSort(null);
     setRefreshing(true);
     setRefreshError(null);
     try {
@@ -178,6 +331,10 @@ export function CourseDetailDrawer({
       const fresh = await api.getCourseDetail(targetId, true, controller.signal);
       if (controller.signal.aborted) return;
       queryClient.setQueryData(["course-detail", targetId], fresh);
+      setPagedReviews(null);
+      setReviewPage(1);
+      setSortBy("likes");
+      setReviewsPageError(null);
       queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
       queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
@@ -217,6 +374,9 @@ export function CourseDetailDrawer({
       setAiModelLabel(rec.model);
       setAiSampleCount(rec.sampleCount);
       setAiFromCache(rec.fromCache);
+      queryClient.setQueryData(["course-detail", courseId], (prev: typeof data) =>
+        prev ? { ...prev, aiSummary: rec } : prev
+      );
       queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
     } catch (e) {
       if (activeReqRef.current !== reqId) return;
@@ -254,19 +414,22 @@ export function CourseDetailDrawer({
 
 
 
+  const loadedReviews = React.useMemo(
+    () => pagedReviews ?? data?.reviews ?? [],
+    [pagedReviews, data?.reviews]
+  );
+
   const semesters = React.useMemo(() => {
-    if (!data) return [];
     const set = new Set<string>();
-    data.reviews.forEach((r) => {
+    loadedReviews.forEach((r) => {
       if (r.semester) set.add(r.semester);
     });
     return Array.from(set).sort().reverse();
-  }, [data]);
+  }, [loadedReviews]);
 
   const filteredReviews = React.useMemo(() => {
-    if (!data) return [];
     const kw = keyword.trim().toLowerCase();
-    return [...data.reviews]
+    return [...loadedReviews]
       .filter((r) => {
         if (semesterFilter !== "all" && r.semester !== semesterFilter) return false;
         if (starFilter === "5" && r.rating !== 5) return false;
@@ -288,7 +451,7 @@ export function CourseDetailDrawer({
         }
         return b.createdAt.localeCompare(a.createdAt);
       });
-  }, [data, semesterFilter, starFilter, sortBy, keyword]);
+  }, [loadedReviews, semesterFilter, starFilter, sortBy, keyword]);
 
   if (courseId === null) return null;
 
@@ -405,8 +568,16 @@ export function CourseDetailDrawer({
           )}
 
           {hasJcourseKey && (refreshError || data?.reviewError) && (
-            <div className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
-              评价暂未更新：{refreshError || data?.reviewError}
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
+              <span>评价暂未更新：{refreshError || data?.reviewError}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isFetching || refreshing}
+                onClick={handleForceRefresh}
+              >
+                重试
+              </Button>
             </div>
           )}
 
@@ -626,7 +797,11 @@ export function CourseDetailDrawer({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">
-                    学生评价{data.reviews.length > 0 && `（${filteredReviews.length} / ${data.reviews.length}）`}
+                    学生评价
+                    {loadedReviews.length > 0 &&
+                      `（${filteredReviews.length} / 已加载 ${loadedReviews.length}${
+                        reviewsTotal && reviewsTotal > loadedReviews.length ? ` · 共 ${reviewsTotal} 条` : ""
+                      }）`}
                   </h3>
                   {data.reviews.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
@@ -669,7 +844,7 @@ export function CourseDetailDrawer({
                       <div className="flex rounded-lg border border-border bg-surface p-0.5 text-xs">
                         <button
                           type="button"
-                          onClick={() => setSortBy("likes")}
+                          onClick={() => handleSortChange("likes")}
                           className={cn(
                             "rounded-md px-2 py-0.5 cursor-pointer",
                             sortBy === "likes" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
@@ -679,7 +854,7 @@ export function CourseDetailDrawer({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setSortBy("latest")}
+                          onClick={() => handleSortChange("latest")}
                           className={cn(
                             "rounded-md px-2 py-0.5 cursor-pointer",
                             sortBy === "latest" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
@@ -727,10 +902,45 @@ export function CourseDetailDrawer({
                   </div>
                 )}
 
-                {filteredReviews.length === 0 ? (
-                    <Card className="p-8 text-center text-xs text-muted">
-                      {data.reviews.length > 0 ? "当前筛选条件下暂无评价" : "暂无学生评价"}
-                    </Card>
+                {reviewsPageError && (
+                  <div className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
+                    加载评价失败：{reviewsPageError}
+                  </div>
+                )}
+
+                {isPlaceholderData && isFetching ? (
+                  <Card className="flex items-center justify-center gap-2 p-8 text-xs text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                    正在加载同学评价与评分趋势…
+                  </Card>
+                ) : loadingReviewsPage && pendingSort === "latest" ? (
+                  <Card className="flex items-center justify-center gap-2 p-8 text-xs text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                    正在按最新时间拉取评价…
+                  </Card>
+                ) : filteredReviews.length === 0 ? (
+                  <Card className="p-8 text-center text-xs text-muted space-y-2.5">
+                    {loadedReviews.length > 0 ? (
+                      <p>当前筛选条件下暂无评价</p>
+                    ) : data.reviewError ? (
+                      <>
+                        <p className="text-secondary">评价暂时未能加载：{data.reviewError}</p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isFetching || refreshing}
+                          onClick={handleForceRefresh}
+                        >
+                          <RefreshCw className={cn("h-3.5 w-3.5", (isFetching || refreshing) && "animate-spin")} />
+                          重试加载评价
+                        </Button>
+                      </>
+                    ) : data.course.rating.count > 0 ? (
+                      <p>这门课有 {data.course.rating.count} 条打分，选课社区暂无文字评价</p>
+                    ) : (
+                      <p>这门课在选课社区暂时还没有同学评价</p>
+                    )}
+                  </Card>
                 ) : (
                   <div className="space-y-2.5">
                     {filteredReviews.map((rev) => (
@@ -769,6 +979,20 @@ export function CourseDetailDrawer({
                         )}
                       </Card>
                     ))}
+                  </div>
+                )}
+
+                {hasMoreReviews && pendingSort !== "latest" && (
+                  <div className="flex justify-center pt-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loadingReviewsPage}
+                      onClick={() => void fetchReviewsPage(sortBy, reviewPage + 1, true)}
+                    >
+                      {loadingReviewsPage && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {loadingReviewsPage ? "加载中…" : "加载更多评价"}
+                    </Button>
                   </div>
                 )}
               </div>

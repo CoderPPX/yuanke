@@ -44,7 +44,7 @@ function validate(value: unknown): asserts value is SyncBundleV1 {
         || typeof plan.g !== "string" || typeof plan.t !== "string"
         || !Array.isArray(plan.c) || !object(plan.p)) throw new Error(invalid);
     if (plan.id !== undefined && (typeof plan.id !== "string" || !/^[\w-]{1,128}$/.test(plan.id))) throw new Error(invalid);
-    if (plan.n.length > MAX_NAME) throw new Error(`方案名称最多可填写 ${MAX_NAME} 个字符。`);
+    if (Array.from(plan.n).length > MAX_NAME) throw new Error(`方案名称最多可填写 ${MAX_NAME} 个字符。`);
     if (plan.g.length > MAX_GROUP) throw new Error(`「${plan.n}」的专业名称超过了 ${MAX_GROUP} 个字符。`);
     if (plan.t && !TERM.test(plan.t)) throw new Error(`「${plan.n}」的学期无效。`);
     if (plan.c.length > MAX_CODES) throw new Error(`每个方案最多可同步 ${MAX_CODES} 个课号，「${plan.n}」已超出上限。`);
@@ -78,15 +78,16 @@ export async function exportSyncToken() {
   for (const plan of raw) {
     // Older devices may have kept selections for several semesters in one plan.
     // Keep each semester's classes together, including when its catalog is gone.
+    const name = Array.from(plan.name.trim()).slice(0, MAX_NAME).join("");
     const terms = Object.keys(plan.picks).filter(t => Object.keys(plan.picks[t]).length);
     const mainTerm = plan.termId || terms[0] || "";
     plans.push({
-      id: plan.id, n: plan.name, t: mainTerm, g: plan.groupName,
+      id: plan.id, n: name, t: mainTerm, g: plan.groupName,
       c: plan.codes, p: plan.picks[mainTerm] ?? {},
     });
     for (const t of terms.filter(t => t !== mainTerm)) {
       const p = plan.picks[t];
-      plans.push({ id: plan.id, n: plan.name, t, g: "", c: Object.keys(p), p });
+      plans.push({ id: plan.id, n: name, t, g: "", c: Object.keys(p), p });
     }
   }
   const token = encode({ v: 1, ts: Date.now(), stars, plans });
@@ -120,7 +121,12 @@ export function decodeSyncToken(raw: string): SyncBundleV1 | null {
 }
 
 export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   encode(bundle);
+  // Capture all original picks before any network wait or local merge. The write
+  // checks the same value inside its database transaction, including a null pick.
+  const original = bundle.plans.some(p => Object.keys(p.p).length) ? await api.readSyncPlans() : [];
+  signal?.throwIfAborted();
   const issues: string[] = [];
   let mergedPlans = 0;
   let mergedCodes = 0;
@@ -128,14 +134,17 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
   const catalogs = new Map<string, boolean>();
 
   for (const snap of bundle.plans) {
+    signal?.throwIfAborted();
     let target: SyncPlanTarget;
     try {
       target = await api.mergeSyncPlan({
         id: snap.id, name: snap.n, termId: snap.t, groupName: snap.g, codes: snap.c,
       });
+      signal?.throwIfAborted();
       mergedPlans++;
       mergedCodes += snap.c.length;
     } catch (error) {
+      signal?.throwIfAborted();
       issues.push(`「${snap.n}」未能保存：${extractErrorMessage(error)}`);
       for (const [code, classId] of Object.entries(snap.p)) {
         issues.push(`「${snap.n}」${code}（班号 ${classId}）：请先恢复选课方案。`);
@@ -147,13 +156,18 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
     const termId = target.termId;
     if (termId && !catalogs.has(termId)) {
       try {
-        await api.syncCatalogSemester(termId, false);
+        await api.syncCatalogSemester(termId, false, signal);
+        signal?.throwIfAborted();
         catalogs.set(termId, true);
       } catch {
+        signal?.throwIfAborted();
         catalogs.set(termId, false);
       }
     }
+    const matches = original.filter(p => snap.id ? p.id === snap.id : p.name === snap.n);
+    const before = matches.find(p => p.termId === termId) ?? (snap.id ? matches.find(p => !p.termId) : undefined);
     for (const [code, classId] of picks) {
+      signal?.throwIfAborted();
       const semester = termId ? termId.replace("_", " 第") + "学期" : "";
       const label = `「${snap.n}」${semester} · ${code}（班号 ${classId}）`;
       if (!termId) {
@@ -162,8 +176,10 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
       }
       try {
         // A locally cached catalog may still be usable when refreshing failed.
-        await api.setWatchlistPick(target.id, code, termId, classId);
+        await api.setWatchlistPick(target.id, code, termId, classId, before?.picks[termId]?.[code] ?? null);
+        signal?.throwIfAborted();
       } catch (error) {
+        signal?.throwIfAborted();
         issues.push(catalogs.get(termId)
           ? `${label}：${extractErrorMessage(error)}`
           : `${label}：暂时无法载入本学期的开课目录，请联网后重新导入。`);
@@ -175,10 +191,13 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
   let pendingStarCount = 0;
   const savedIds: number[] = [];
   for (const id of new Set(bundle.stars)) {
+    signal?.throwIfAborted();
     try {
       if (await api.addStar(id)) mergedStars++;
+      signal?.throwIfAborted();
       savedIds.push(id);
     } catch {
+      signal?.throwIfAborted();
       issues.push(`课程 ${id} 的星标未能保存。`);
     }
   }
@@ -186,18 +205,22 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
     // This cache lookup is an optimization only. A failed lookup falls back
     // to loading each course and cannot prevent the IDs from being restored.
     const cached = await api.listStarredCourses().catch(() => []);
+    signal?.throwIfAborted();
     const visible = new Set(cached.filter(course => course.code).map(course => course.id));
     const missing = savedIds.filter(id => !visible.has(id));
     if (missing.length) {
       const hasJcourseKey = await api.getAppStatus().then(status => status.jcourseKey.configured, () => false);
+      signal?.throwIfAborted();
       if (!hasJcourseKey) {
         pendingStarCount = missing.length;
       } else {
         for (const id of missing) {
           try {
-            if (signal?.aborted) break;
+            signal?.throwIfAborted();
             await api.getCourseDetail(id, false, signal);
+            signal?.throwIfAborted();
           } catch {
+            signal?.throwIfAborted();
             issues.push(`课程 ${id} 的星标已保存，课程详情暂时无法载入。联网后可重新导入。`);
           }
         }

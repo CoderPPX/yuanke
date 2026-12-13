@@ -60,15 +60,21 @@ export function SyncTransferModal({
     return () => { current = false; };
   }, [open, exportVersion]);
 
-  React.useEffect(() => {
-    if (!open || !initialToken || importInput !== initialToken ||
-        window.location.hash !== "#sync=" + initialToken) return;
+  const clearSyncHashIfMatching = React.useCallback(() => {
+    if (!initialToken || typeof window === "undefined") return;
+    if (window.location.hash !== "#sync=" + initialToken) return;
     try {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     } catch {
       // The token remains usable even if the browser refuses a history update.
     }
-  }, [open, initialToken, importInput]);
+  }, [initialToken]);
+
+  const handleClose = () => {
+    if (importing) return;
+    clearSyncHashIfMatching();
+    onClose();
+  };
 
   const previewBundle = React.useMemo(() => {
     if (!importInput.trim()) return null;
@@ -114,8 +120,12 @@ export function SyncTransferModal({
         text: `已合并 ${res.mergedPlans} 个选课方案（${res.mergedCodes} 门课）与 ${res.mergedStars} 个新星标。` +
           (res.pendingStarCount ? "星标已保留，连接选课社区后即可查看详情。" : ""),
       });
-      if (!res.issues.length) setImportInput("");
+      if (!res.issues.length) {
+        setImportInput("");
+        clearSyncHashIfMatching();
+      }
     } catch (e) {
+      await onSynced().catch(() => {});
       setResultMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
       setImporting(false);
@@ -125,7 +135,7 @@ export function SyncTransferModal({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title="跨设备同步"
       subtitle="在手机网页、电脑网页与桌面客户端之间同步星标与选课方案"
       maxWidth="max-w-xl"

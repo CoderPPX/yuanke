@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { createHash } from 'node:crypto';
 import { createServer, ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -26,14 +27,14 @@ function send(res, result) {
 const pagination = ['page', 'page_size'];
 const ordered = ['order_by', ...pagination];
 const routes = [
-  { path: /^courses$/, target: 'course/', query: ['q', 'department', 'categories', ...ordered] },
-  { path: /^course\/([^/]+)$/, target: 'course/$1' },
-  { path: /^course\/([^/]+)\/reviews$/, target: 'course/$1/review/', query: ordered },
-  { path: /^course\/([^/]+)\/trend$/, target: 'course/$1/review/trend' },
-  { path: /^teachers$/, target: 'teacher/', query: ['q', ...pagination] },
-  { path: /^teacher\/([^/]+)$/, target: 'teacher/$1' },
-  { path: /^teacher\/([^/]+)\/courses$/, target: 'teacher/$1/course', query: ordered },
-  { path: /^me$/, target: 'auth/me' },
+  { path: /^courses$/, target: 'course/', query: ['q', 'department', 'categories', ...ordered], priority: 1 },
+  { path: /^course\/([^/]+)$/, target: 'course/$1', priority: 0 },
+  { path: /^course\/([^/]+)\/reviews$/, target: 'course/$1/review', query: ordered, priority: 0 },
+  { path: /^course\/([^/]+)\/trend$/, target: 'course/$1/review/trend', priority: 0 },
+  { path: /^teachers$/, target: 'teacher/', query: ['q', ...pagination], priority: 1 },
+  { path: /^teacher\/([^/]+)$/, target: 'teacher/$1', priority: 0 },
+  { path: /^teacher\/([^/]+)\/courses$/, target: 'teacher/$1/course', query: ordered, priority: 0 },
+  { path: /^me$/, target: 'auth/me', priority: 0 },
 ];
 
 function applyQuery(url, query, allowed, key) {
@@ -53,47 +54,163 @@ function applyQuery(url, query, allowed, key) {
   return true;
 }
 
-// A slot owns the response body as well as the request. Failures release the slot.
-function upstreamQueue(interval, maxWaiting) {
-  const queue = new Set();
-  let active = false;
-  let readyAt = 0;
-  let timer;
-  function pump() {
-    if (active || !queue.size || timer) return;
-    const wait = readyAt - performance.now();
-    if (wait > 0) {
-      timer = setTimeout(() => { timer = undefined; pump(); }, Math.ceil(wait));
-      return;
-    }
-    const [next] = queue;
-    queue.delete(next);
-    active = true;
-    next().finally(() => {
-      active = false;
-      readyAt = performance.now() + interval;
-      pump();
-    });
+// Per-Key fair priority scheduler with bounded global concurrency & adaptive upstream backpressure.
+// - Interactive routes (priority 0: /me, /course/:id*, /teacher/:id*) jump ahead of bulk search queues (priority 1).
+// - When upstream is healthy, each key can run up to perKeyConcurrent (default 2) with low interval (default 60ms),
+//   and up to maxConcurrent (default 10) across all users to fully utilize idle server capacity.
+// - If upstream returns 429/503, adaptive backpressure automatically tightens per-key concurrency to 1
+//   and interval to >= 350ms until pressure subsides.
+function upstreamQueue(interval, maxWaiting, maxConcurrent = 10, perKeyConcurrent = 2) {
+  const lanes = new Map();
+  let globalActive = 0;
+  let totalWaiting = 0;
+  let backoffUntilMs = 0;
+
+  function keyBucket(key) {
+    return createHash('sha256').update(key).digest('hex').slice(0, 16);
   }
-  return (work, signal) => {
-    signal.throwIfAborted();
-    if (queue.size >= maxWaiting && (active || performance.now() < readyAt || queue.size)) {
-      return Promise.resolve(error(503, '当前等候人数较多，请稍后再试', { 'Retry-After': String(Math.ceil(interval / 1000)) }));
+
+  function effectiveLimits(nowMs) {
+    if (nowMs < backoffUntilMs) {
+      return {
+        gap: Math.max(interval, 350),
+        keyLimit: 1,
+      };
     }
+    return { gap: interval, keyLimit: perKeyConcurrent };
+  }
+
+  function scheduleWake(lane, wait) {
+    if (lane.timer) return;
+    lane.timer = setTimeout(() => {
+      lane.timer = undefined;
+      pump();
+    }, Math.max(1, Math.ceil(wait)));
+    lane.timer.unref?.();
+  }
+
+  function laneQueueSize(lane) {
+    return lane.high.size + lane.normal.size;
+  }
+
+  function pruneLane(id, lane, nowMs) {
+    if (lane.active === 0 && laneQueueSize(lane) === 0 && !lane.timer && lane.readyAt <= nowMs) {
+      lanes.delete(id);
+    }
+  }
+
+  function tryDispatchFrom(bucketKey, nowMs, gap, keyLimit) {
+    let dispatched = false;
+    // Snapshot lane order so round-robin rotation during iteration never skips or loops endlessly
+    for (const [id, lane] of [...lanes.entries()]) {
+      if (globalActive >= maxConcurrent) break;
+      const set = bucketKey === 'high' ? lane.high : lane.normal;
+      if (!set.size) {
+        pruneLane(id, lane, nowMs);
+        continue;
+      }
+      if (lane.active >= keyLimit) continue;
+      const wait = lane.readyAt - nowMs;
+      if (wait > 0) {
+        scheduleWake(lane, wait);
+        continue;
+      }
+      const [next] = set;
+      set.delete(next);
+      totalWaiting--;
+      lane.active++;
+      globalActive++;
+      // Rotate lane to back of Map for fair round-robin across distinct user keys
+      lanes.delete(id);
+      lanes.set(id, lane);
+      // Pace consecutive starts inside the same key lane
+      lane.readyAt = nowMs + gap;
+      dispatched = true;
+      next().finally(() => {
+        lane.active--;
+        globalActive--;
+        const doneMs = performance.now();
+        const { gap: currentGap } = effectiveLimits(doneMs);
+        if (lane.active === 0) {
+          lane.readyAt = Math.max(lane.readyAt, doneMs + currentGap);
+        }
+        if (laneQueueSize(lane) > 0) {
+          const remain = lane.readyAt - doneMs;
+          if (remain > 0) scheduleWake(lane, remain);
+        } else if (lane.active === 0) {
+          const cleanupTimer = setTimeout(
+            () => pruneLane(id, lane, performance.now()),
+            Math.max(currentGap, 100) + 50
+          );
+          cleanupTimer.unref?.();
+        }
+        pump();
+      });
+    }
+    return dispatched;
+  }
+
+  function pump() {
+    while (globalActive < maxConcurrent) {
+      const nowMs = performance.now();
+      const { gap, keyLimit } = effectiveLimits(nowMs);
+      const progressed =
+        tryDispatchFrom('high', nowMs, gap, keyLimit) ||
+        tryDispatchFrom('normal', nowMs, gap, keyLimit);
+      if (!progressed) break;
+    }
+  }
+
+  function enqueue(key, work, signal, priority = 1) {
+    signal.throwIfAborted();
+    const id = keyBucket(key);
+    const nowMs = performance.now();
+    const { keyLimit } = effectiveLimits(nowMs);
+    let lane = lanes.get(id);
+    const canStartImmediately =
+      globalActive < maxConcurrent &&
+      (!lane || (lane.active < keyLimit && laneQueueSize(lane) === 0 && lane.readyAt <= nowMs));
+    if (!canStartImmediately && totalWaiting >= maxWaiting) {
+      const { gap } = effectiveLimits(nowMs);
+      return Promise.resolve(
+        error(503, '当前等候人数较多，请稍后再试', { 'Retry-After': String(Math.max(1, Math.ceil(gap / 1000))) })
+      );
+    }
+    if (!lane) {
+      lane = { high: new Set(), normal: new Set(), active: 0, readyAt: 0, timer: undefined };
+      lanes.set(id, lane);
+    }
+    const targetSet = priority === 0 ? lane.high : lane.normal;
     return new Promise((resolve, reject) => {
       async function run() {
         signal.removeEventListener('abort', abort);
         try { resolve(await work()); } catch (cause) { reject(cause); }
       }
-      function abort() { queue.delete(run); reject(signal.reason); }
+      function abort() {
+        if (targetSet.delete(run)) {
+          totalWaiting--;
+          pump();
+        }
+        reject(signal.reason);
+      }
       signal.addEventListener('abort', abort, { once: true });
-      queue.add(run);
+      targetSet.add(run);
+      totalWaiting++;
       pump();
     });
+  }
+
+  enqueue.notePressure = (retryAfterSec = 20) => {
+    const durationMs = Math.min(60_000, Math.max(5_000, (Number(retryAfterSec) || 20) * 1000));
+    backoffUntilMs = Math.max(backoffUntilMs, performance.now() + durationMs);
   };
+
+  enqueue.isBackedOff = () => performance.now() < backoffUntilMs;
+
+  return enqueue;
 }
 
-async function fetchPage(url, key, fetchImpl, enqueue, signal) {
+async function fetchPage(url, key, fetchImpl, enqueue, signal, priority = 1) {
   const options = { method: 'GET', redirect: 'manual', cache: 'no-store', headers: {
     Accept: 'application/json', Authorization: 'Bearer ' + key,
   } };
@@ -102,18 +219,25 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
     if (res.status !== 200) {
       await res.body?.cancel();
       const location = res.headers.get('Location');
-      if (allowRedirect && location && [307, 308].includes(res.status)) {
+      if (allowRedirect && location && [301, 302, 307, 308].includes(res.status)) {
         const canonical = new URL(target);
-        canonical.pathname = canonical.pathname.slice(0, -1);
+        canonical.pathname = target.pathname.endsWith('/')
+          ? target.pathname.slice(0, -1)
+          : target.pathname + '/';
         if (new URL(location, target).href === canonical.href) return { redirect: canonical };
       }
       const status = res.status >= 400 && res.status <= 599 ? res.status : 502;
       const retry = res.headers.get('Retry-After');
-      const headers = status === 429 && /^[0-9]{1,10}$/.test(retry ?? '') && !retry.includes(key) ? { 'Retry-After': retry } : {};
+      const numericRetry = /^[0-9]{1,10}$/.test(retry ?? '') && !retry.includes(key) ? retry : null;
+      if (status === 429 || status === 503) {
+        enqueue.notePressure?.(numericRetry ? Number(numericRetry) : 15);
+      }
+      const headers = status === 429 && numericRetry ? { 'Retry-After': numericRetry } : {};
       return error(status, '上游服务暂时无法提供数据', headers);
     }
     if (res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       await res.body?.cancel();
+      enqueue.notePressure?.(10);
       return error(503, '上游暂时触发安全校验，请稍后重试');
     }
     const body = await res.text();
@@ -123,8 +247,9 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
     return { status: 200, body };
   }
   try {
-    const first = await enqueue(() => hop(url, url.pathname.endsWith('/review/')), signal);
-    return first.redirect ? await enqueue(() => hop(first.redirect, false), signal) : first;
+    const isReview = url.pathname.endsWith('/review') || url.pathname.endsWith('/review/');
+    const first = await enqueue(key, () => hop(url, isReview), signal, priority);
+    return first.redirect ? await enqueue(key, () => hop(first.redirect, false), signal, priority) : first;
   } catch (cause) {
     return cause instanceof SyntaxError ? error(503, '上游响应不是有效 JSON，请稍后重试') : error(502, '无法连接上游服务');
   }
@@ -133,10 +258,17 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
 export function createProxyServer({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
   const allowed = env.ALLOWED_ORIGINS?.trim();
   const origins = new Set(allowed?.split(',').map(s => s.trim()));
-  const maxWaiting = integer(env.MAX_QUEUE_SIZE, 64, 0);
-  const enqueue = upstreamQueue(integer(env.UPSTREAM_MIN_INTERVAL_MS, 250, 250), maxWaiting);
+  const maxWaiting = integer(env.MAX_QUEUE_SIZE, 128, 0);
+  const maxConcurrent = Math.min(24, integer(env.MAX_CONCURRENT, 10, 1));
+  const perKeyConcurrent = Math.min(4, integer(env.PER_KEY_CONCURRENT, 2, 1));
+  const enqueue = upstreamQueue(
+    integer(env.UPSTREAM_MIN_INTERVAL_MS, 60, 50),
+    maxWaiting,
+    maxConcurrent,
+    perKeyConcurrent
+  );
   const timeout = integer(env.REQUEST_TIMEOUT_MS, 30_000);
-  const limit = integer(env.RATE_LIMIT_PER_MIN, 60);
+  const limit = integer(env.RATE_LIMIT_PER_MIN, 120);
   const maxClients = integer(env.MAX_CLIENTS, 10_000, 64);
   const clients = new Map();
   function retryAfter(req) {
@@ -147,11 +279,7 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     if (!window || window.end <= time) {
       if (!window && clients.size >= maxClients) {
         for (const [k, v] of clients) if (v.end <= time) clients.delete(k);
-        while (clients.size >= maxClients) {
-          const oldest = clients.keys().next().value;
-          if (oldest === undefined) break;
-          clients.delete(oldest);
-        }
+        if (clients.size >= maxClients) return 60;
       }
       window = { count: 0, end: time + MINUTE };
       clients.set(ip, window);
@@ -209,7 +337,7 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
       if (!res.destroyed) send(res, error(504, '等候时间过长，请稍后再试'));
     }, timeout);
     try {
-      const result = await fetchPage(upstream, key, fetchImpl, enqueue, controller.signal);
+      const result = await fetchPage(upstream, key, fetchImpl, enqueue, controller.signal, route.priority ?? 1);
       if (!controller.signal.aborted && !res.destroyed) send(res, result);
     } finally {
       clearTimeout(deadline);

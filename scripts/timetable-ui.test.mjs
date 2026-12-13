@@ -48,7 +48,7 @@ test("点击备选时段定位班次并保留聚焦，再点主课卡才取消",
   const main = initial.find(b => b.code === "PHY1224H");
   assert.equal(focusForBlock(null, main).activeCode, main.code);
   const expanded = buildScheduleGridBlocks(schedule, main.code);
-  assert.deepEqual(expanded.filter(b => !b.isAlternative), initial);
+  assert.deepEqual(expanded, initial);
   const alt = expanded.find(b => b.isAlternative);
   assert.equal(alt.candidateJxbId, "周二班");
   assert.equal(alt.hasConflict, true);

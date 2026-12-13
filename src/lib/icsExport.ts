@@ -65,9 +65,14 @@ export function buildCalendar(schedule: WatchlistSchedulePayload, firstDay: stri
   let unscheduledCount = 0;
   for (const { lesson } of picks) {
     const meetings = new Map<string, { slot: TimeSlot; week: number; rooms: Set<string> }>();
-    for (const slot of lesson.timeSlots.filter(validSlot)) {
+    const slots = lesson.timeSlots.filter(validSlot);
+    for (const slot of slots) {
       for (let week = 1; week <= 32; week++) {
         if (!(slot.weekMask & (1 << (week - 1)))) continue;
+        // Older catalogs can contain a shorter record for part of the same meeting.
+        if (slots.some(s => s.day === slot.day && s.location === slot.location &&
+          (s.weekMask & (1 << (week - 1))) && s.startPeriod <= slot.startPeriod && s.endPeriod >= slot.endPeriod &&
+          (s.startPeriod < slot.startPeriod || s.endPeriod > slot.endPeriod))) continue;
         const key = [week, slot.day, slot.startPeriod, slot.endPeriod].join("-");
         const meeting = meetings.get(key) ?? { slot, week, rooms: new Set<string>() };
         const room = slot.location;

@@ -100,6 +100,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
   const [aiBusy, setAiBusy] = React.useState(false);
   const [testingAi, setTestingAi] = React.useState(false);
   const [aiMsg, setAiMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const aiTestSeqRef = React.useRef(0);
 
   const [cacheBusy, setCacheBusy] = React.useState(false);
   const [cacheMsg, setCacheMsg] = React.useState<string | null>(null);
@@ -180,6 +181,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
   };
 
   const handleTestAi = async () => {
+    const seq = ++aiTestSeqRef.current;
     setTestingAi(true);
     setAiMsg(null);
     try {
@@ -189,14 +191,16 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
         model: model.trim(),
         apiKey: aiKeyInput.trim() ? aiKeyInput.trim() : null,
       }, viewSignal.current);
+      if (aiTestSeqRef.current !== seq) return;
       setAiMsg({
         ok: res.ok,
         text: res.ok ? `${res.message}（响应 ${res.latencyMs} ms）` : res.message,
       });
     } catch (e) {
+      if (aiTestSeqRef.current !== seq) return;
       setAiMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
-      setTestingAi(false);
+      if (aiTestSeqRef.current === seq) setTestingAi(false);
     }
   };
 
@@ -399,6 +403,8 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
           <SegmentedControl
             value={selectedProvider}
             onChange={(val) => {
+              aiTestSeqRef.current += 1;
+              setTestingAi(false);
               setSelectedProvider(val);
               setAiMsg(null);
             }}
@@ -625,6 +631,14 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
                 variant="outline"
                 size="sm"
                 disabled={cacheBusy}
+                onClick={() => handleClearCache("reviews")}
+              >
+                清理评价缓存
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={cacheBusy}
                 onClick={() => handleClearCache("ai")}
               >
                 清理 AI 记录
@@ -635,7 +649,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
                 disabled={cacheBusy}
                 onClick={() => handleClearCache("all")}
               >
-                清空课程缓存
+                清空全部缓存
               </Button>
               <span className="text-[11px] text-muted">保留选课方案和已选班次</span>
             </div>

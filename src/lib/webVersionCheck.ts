@@ -44,6 +44,7 @@ export function startWebVersionMonitor(
 }
 
 export function handlePreloadError(event: Event, buildId: string, page: Window) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const key = `yuanke:preload-reload:${buildId}`;
   try {
     if (page.sessionStorage.getItem(key)) return;

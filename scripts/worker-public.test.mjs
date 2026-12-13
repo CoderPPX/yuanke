@@ -8,7 +8,7 @@ const base = "https://worker.test/api/";
 const fixtures = [
   ["courses?q=CS&page_size=10", "/api/course/?page_size=10&q=CS"],
   ["course/7", "/api/course/7"],
-  ["course/7/reviews", "/api/course/7/review/?page_size=20"],
+  ["course/7/reviews", "/api/course/7/review?page_size=20"],
   ["course/7/trend", "/api/course/7/review/trend"],
   ["teachers", "/api/teacher/?page_size=20"],
   ["teacher/8", "/api/teacher/8"],
@@ -89,6 +89,29 @@ test("credential echoes and unexpected redirects cannot pass through", async t =
     assert.equal(response.headers.get("cache-control"), "no-store");
   }
   assert.equal(upstream.mock.callCount(), 3);
+});
+
+test("review route hits canonical /review directly and safely follows 301/302/307/308 canonical slash toggles", async t => {
+  const key = "fixture-personal-key";
+  for (const status of [301, 302, 307, 308]) {
+    let seen = [];
+    t.mock.method(globalThis, "fetch", (url) => {
+      seen.push(url.href);
+      if (seen.length === 1) {
+        return new Response(null, {
+          status,
+          headers: { Location: "/api/course/7/review/?page_size=20" },
+        });
+      }
+      return Response.json({ items: [{ id: 1, content: "ok" }], total: 1 });
+    });
+    const res = await request("jcourse/course/7/reviews", { "X-Jcourse-Key": key });
+    assert.equal(res.status, 200, `status ${status} canonical redirect must succeed`);
+    assert.deepEqual(seen, [
+      "https://course.sjtu.plus/api/course/7/review?page_size=20",
+      "https://course.sjtu.plus/api/course/7/review/?page_size=20",
+    ]);
+  }
 });
 
 test("health is static and the public catalog can still use KV without credentials", async t => {
@@ -212,4 +235,23 @@ test("断开浏览器后中止 Worker 上游读取，Pages 绑定异常仍返回
     assert.equal(offline.headers.get("cache-control"), "no-store");
     assert.match((await offline.json()).error, /请稍后再试/);
   }
+});
+
+test("invalid KV catalog rows never enter the edge cache", async t => {
+  const original = globalThis.caches;
+  const put = t.mock.fn(async () => {});
+  globalThis.caches = { default: { match: async () => undefined, put } };
+  t.after(() => { if (original) globalThis.caches = original; else delete globalThis.caches; });
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.json([null]));
+  for (const path of ["catalog/index", "catalog/term/2026-2027_1"]) {
+    for (const body of ["[null]", "[]", "[{}]", "{}", "broken"]) {
+      const response = await worker.fetch(new Request(base + path), {
+        YUANKE_SNAPSHOT: { get: async () => body },
+      }, { waitUntil() {} });
+      assert.ok(response.status >= 400);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    }
+  }
+  assert.equal(put.mock.callCount(), 0);
+  assert.equal(upstream.mock.callCount(), 10);
 });

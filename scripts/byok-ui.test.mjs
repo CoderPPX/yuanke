@@ -25,7 +25,8 @@ test("网页版偏好设置提供个人 Key，未连接时课程详情可直接�
       assert.match(settings, /type="password"/);
       assert.match(settings, /验证并保存/);
       const detail = render(CourseDetailDrawer, { courseId: 123, hasJcourseKey: false });
-      assert.match(detail, /去填写我的 API Key/);
+      assert.match(detail, /验证并开启/);
+      assert.match(detail, /无需交大 jAccount 密码/);
       assert.match(detail, /前往选课社区原站查看/);
       assert.doesNotMatch(detail, /正在加载/);
       assert.match(detail, /href="https:\/\/course.sjtu.plus\/course\/123"/);
@@ -38,12 +39,12 @@ test("网页版偏好设置提供个人 Key，未连接时课程详情可直接�
       assert.match(teacher, /href="https:\/\/course.sjtu.plus\/teacher\/17"/);
       for (const html of [teacher, render(StarredPage, {}), ...["course", "teacher"].map(mode =>
         render(SearchPage, { mode, hasJcourseKey: false }))]) {
-        assert.match(html, /去填写我的 API Key/);
+        assert.match(html, /验证并开启/);
         assert.doesNotMatch(html, /正在加载|加载失败|请求失败/);
       }
       const catalog = render(SearchPage, { mode: "catalog", hasJcourseKey: false });
       assert.match(catalog, /搜课号/);
-      assert.doesNotMatch(catalog, /去填写我的 API Key/);
+      assert.doesNotMatch(catalog, /验证并开启/);
       const workbook = render(ExportDialog, { open: true, initialTab: "excel",
         selectedCourseIds: [], allCourseIds: [], allCourseCodeCount: 1, selectedCourseCodeCount: 0 });
       assert.match(workbook, /<button(?![^>]* disabled=)[^>]*>导出 Excel<\/button>/);

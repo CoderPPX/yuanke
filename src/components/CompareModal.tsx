@@ -8,6 +8,7 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  X,
 } from "lucide-react";
 import { api, copyTextSafe, onAiChunk, pickSaveFile } from "@/lib/tauri";
 import { extractErrorMessage } from "@/lib/utils";
@@ -43,7 +44,17 @@ export function CompareModal({
   const [copied, setCopied] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [removedIds, setRemovedIds] = React.useState<Set<number>>(new Set());
   const activeReqRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    setRemovedIds(new Set());
+  }, [open, courses.map((c) => c.id).join(",")]);
+
+  const activeIdsKey = courses
+    .filter((c) => !removedIds.has(c.id))
+    .map((c) => c.id)
+    .join(",");
 
   React.useEffect(() => {
     activeReqRef.current = null;
@@ -52,7 +63,7 @@ export function CompareModal({
     setError(null);
     setNotice(null);
     setStreaming(false);
-  }, [open, courses.map((c) => c.id).join(",")]);
+  }, [open, activeIdsKey]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -83,11 +94,13 @@ export function CompareModal({
 
   const sorted = React.useMemo(
     () =>
-      [...courses].sort((a, b) => {
-        if (b.rating.score !== a.rating.score) return b.rating.score - a.rating.score;
-        return b.rating.count - a.rating.count;
-      }),
-    [courses]
+      courses
+        .filter((c) => !removedIds.has(c.id))
+        .sort((a, b) => {
+          if (b.rating.score !== a.rating.score) return b.rating.score - a.rating.score;
+          return b.rating.count - a.rating.count;
+        }),
+    [courses, removedIds]
   );
 
   const uniqueCodes = React.useMemo(
@@ -240,16 +253,35 @@ export function CompareModal({
                 </td>
                 <td className="px-3 py-2.5 text-muted">{c.lastSemester || "—"}</td>
                 <td className="px-3 py-2.5 text-right">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      onClose();
-                      onOpenCourse(c.id);
-                    }}
-                  >
-                    看评价 →
-                  </Button>
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        onClose();
+                        onOpenCourse(c.id);
+                      }}
+                    >
+                      看评价 →
+                    </Button>
+                    {sorted.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`移出 ${c.mainTeacher?.name || c.code}`}
+                        title="移出本次对比"
+                        onClick={() =>
+                          setRemovedIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(c.id);
+                            return next;
+                          })
+                        }
+                        className="rounded-md p-1 text-muted hover:bg-bad-soft hover:text-bad cursor-pointer transition-colors"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

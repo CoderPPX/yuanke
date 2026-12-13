@@ -32,12 +32,21 @@ export function StarredPage({
     enabled: !isTauriRuntime() && hasJcourseKey && courses.some(c => !c.code),
     retry: false,
     queryFn: async ({ signal }) => {
+      let failed = 0;
       for (const saved of courses) {
         if (saved.code) continue;
-        const course = await webApi.loadStarredSummary(saved.id, signal);
-        signal.throwIfAborted();
-        queryClient.setQueryData<CourseItem[]>(["starred-courses"], rows =>
-          rows?.map(row => row.id === course.id ? course : row));
+        try {
+          const course = await webApi.loadStarredSummary(saved.id, signal);
+          signal.throwIfAborted();
+          queryClient.setQueryData<CourseItem[]>(["starred-courses"], rows =>
+            rows?.map(row => row.id === course.id ? course : row));
+        } catch (err) {
+          if (signal.aborted) throw err;
+          failed += 1;
+        }
+      }
+      if (failed > 0) {
+        throw new Error(`有 ${failed} 门星标课程暂时无法补全信息，其余课程已加载。`);
       }
       return true;
     },
@@ -53,6 +62,7 @@ export function StarredPage({
     queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
     queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
     queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
+    queryClient.invalidateQueries({ queryKey: ["course-detail", courseId] });
   };
 
   const toggleSelect = (id: number) => {

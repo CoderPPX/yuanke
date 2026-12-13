@@ -49,7 +49,7 @@ function parseWeekMask(weeksText: string): number | null {
 
 const segments = /[;；\n]/;
 const range = /^第?(\d{1,2})(?:[-~至到]第?(\d{1,2}))?节?$/;
-const schedule = /(?:星期|礼拜|周)([一二三四五六日天1-7])([第0-9至到~节,、-]+节)(?:\{([^}]*)\}|\(((?:[^()]|\([单双]周?\))*)\))?/;
+const schedule = /(?:星期|礼拜|周)([一二三四五六日天1-7])([第0-9至到~节,、-]+节)(?:\{([^}]*)\}|\(((?:[^()]|\([单双]周?\))*)\))?/g;
 
 function unsigned(value: unknown, max = 0xffffffff): number | null {
   if (value == null || !/^\d+$/.test(String(value).trim())) return null;
@@ -70,25 +70,27 @@ function parseScheduleText(text: string, jxdd: string, cdmc: string, day: number
   for (const [i, segment] of parts.entries()) {
     const normalized = segment.normalize("NFKC").replace(/\s/g, "").replace(/[–—−]/g, "-").replace(/〜/g, "~");
     if (!normalized) continue;
-    const match = normalized.match(schedule);
-    if (!match) {
-      incomplete = true;
-      continue;
-    }
-    const weeksText = match[3] ?? match[4] ?? "";
-    const parsedWeeks = parseWeekMask(weeksText);
-    if (match[0] !== normalized || (weeksText && parsedWeeks === null)) incomplete = true;
-    for (const part of match[2].split(/[,、]/)) {
-      const bounds = part.match(range);
-      const startPeriod = Number(bounds?.[1]);
-      const endPeriod = Number(bounds?.[2] ?? startPeriod);
-      if (!bounds || startPeriod < 1 || endPeriod < startPeriod || endPeriod > 14) {
-        incomplete = true;
-        continue;
+    const matches = [...normalized.matchAll(schedule)];
+    if (matches.map(m => m[0]).join("") !== normalized) incomplete = true;
+    for (const match of matches) {
+      const weeksText = match[3] ?? match[4] ?? "";
+      const parsedWeeks = parseWeekMask(weeksText);
+      if (weeksText && parsedWeeks === null) incomplete = true;
+      for (const part of match[2].split(/[,、]/)) {
+        const bounds = part.match(range);
+        const startPeriod = Number(bounds?.[1]);
+        const endPeriod = Number(bounds?.[2] ?? startPeriod);
+        if (!bounds || startPeriod < 1 || endPeriod < startPeriod || endPeriod > 14) {
+          incomplete = true;
+          continue;
+        }
+        slots.push({ day: DAY_CHAR[match[1]], startPeriod, endPeriod, weeksText,
+          weekMask: parsedWeeks ?? weeks ?? 0xffff, location: location(i) });
       }
-      slots.push({ day: DAY_CHAR[match[1]], startPeriod, endPeriod, weeksText,
-        weekMask: parsedWeeks ?? weeks ?? 0xffff, location: location(i) });
     }
+  }
+  if (!aligned && slots.length === locations.length && slots.length > 1) {
+    slots.forEach((slot, i) => { slot.location = locations[i].trim() || slot.location; });
   }
   if ((incomplete || !slots.length) && day && day <= 7 && periods) {
     // Only add weeks and periods not already accounted for by the readable segments.
@@ -140,15 +142,22 @@ function classSlots(rows: CatalogRow[]): TimeSlot[] {
     const periods = unsigned(row.jc);
     const weeks = unsigned(row.zcd);
     const room = String(row.cdmc ?? "").trim();
+    const places = String(row.jxdd ?? "").split(segments).map(v => v.trim());
+    const unique = [...new Set(places.filter(Boolean))];
     const hasMasks = !!(day && periods && (periods & 0x3fff) && weeks);
     if (hasMasks) {
+      const aligned = !room && unique.length > 1
+        ? parseScheduleText(String(row.sksj ?? ""), String(row.jxdd), "", null, periods, weeks) : [];
       let prev: TimeSlot | undefined;
       for (let p = 1; p <= 14; p++) {
         if (!(periods & (1 << (p - 1)))) continue;
-        if (prev && prev.endPeriod === p - 1) {
+        const rooms = new Set(aligned.filter(s => s.day === day && s.startPeriod <= p &&
+          s.endPeriod >= p && (s.weekMask & weeks) !== 0).map(s => s.location));
+        const location = room || (unique.length === 1 ? unique[0] : rooms.size === 1 ? [...rooms][0] : "");
+        if (prev && prev.endPeriod === p - 1 && prev.location === location) {
           prev.endPeriod = p;
         } else {
-          prev = { day, startPeriod: p, endPeriod: p, weekMask: weeks, weeksText: "", location: room };
+          prev = { day, startPeriod: p, endPeriod: p, weekMask: weeks, weeksText: "", location };
           exact.push(prev);
         }
       }
@@ -206,7 +215,11 @@ function classSlots(rows: CatalogRow[]): TimeSlot[] {
       }
     }
   }
-  return result;
+  return result.filter((slot, i) => !result.some((other, j) =>
+    i !== j && slot.day === other.day && slot.location === other.location &&
+    other.startPeriod <= slot.startPeriod && other.endPeriod >= slot.endPeriod &&
+    ((other.weekMask & slot.weekMask) >>> 0) === slot.weekMask &&
+    (j < i || other.startPeriod < slot.startPeriod || other.endPeriod > slot.endPeriod || other.weekMask !== slot.weekMask)));
 }
 
 export function parseCatalogRows(rows: CatalogRow[], termId: string): Map<string, CatalogLesson> {

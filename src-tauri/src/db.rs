@@ -19,6 +19,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "plan_data.rs"]
+mod plan_data;
+
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -26,6 +29,16 @@ fn now() -> String {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS watchlists (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trial_snapshots (
+    watchlist_id TEXT PRIMARY KEY REFERENCES watchlists(id) ON DELETE CASCADE, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lottery_audits (
+    watchlist_id TEXT PRIMARY KEY REFERENCES watchlists(id) ON DELETE CASCADE, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rush_plans (
+    watchlist_id TEXT NOT NULL REFERENCES watchlists(id) ON DELETE CASCADE,
+    term_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(watchlist_id,term_id)
 );
 CREATE TABLE IF NOT EXISTS watchlist_codes (
     watchlist_id TEXT NOT NULL REFERENCES watchlists(id) ON DELETE CASCADE,
@@ -199,10 +212,10 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?;
-        if version.as_deref() != Some("3") {
+        if version.as_deref() != Some("4") {
             tx.execute_batch("DELETE FROM catalog_lessons;
                 UPDATE catalog_semesters SET installed_updated_at='', fetched_at='', lesson_count=0;")?;
-            set_setting(&tx, "catalog_parser_version", "3")?;
+            set_setting(&tx, "catalog_parser_version", "4")?;
         }
         ensure_watchlist(&tx)?;
         tx.commit()?;
@@ -479,21 +492,7 @@ impl Db {
     }
 
     pub fn remove_code(&mut self, id: &str, code: &str) -> Result<WatchlistDetail> {
-        let tx = self.connection.transaction()?;
-        require_watchlist(&tx, id)?;
-        let removed = tx.execute(
-            "DELETE FROM watchlist_codes WHERE watchlist_id=?1 AND code=?2",
-            params![id, code],
-        )?;
-        if removed > 0 {
-            tx.execute(
-                "DELETE FROM watchlist_picks WHERE watchlist_id=?1 AND code=?2",
-                params![id, code],
-            )?;
-            touch_watchlist(&tx, id, &now())?;
-        }
-        tx.commit()?;
-        self.watchlist_detail(id)
+        self.remove_codes(id, &[code.into()], None)
     }
 
     pub fn import_courses(
@@ -668,27 +667,44 @@ impl Db {
         let query = query.unwrap_or_default().trim().to_lowercase();
         let mut stmt = self
             .connection
-            .prepare_cached("SELECT code,jxbzc FROM catalog_lessons WHERE term_id=?1")?;
+            .prepare_cached("SELECT code,jxbzc,course_nature FROM catalog_lessons WHERE term_id=?1")?;
         let mut rows = stmt.query([term_id])?;
-        let mut groups = BTreeMap::<String, (i64, BTreeSet<String>)>::new();
+        let mut groups = BTreeMap::<
+            String,
+            (i64, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>),
+        >::new();
         while let Some(row) = rows.next()? {
             let code: String = row.get(0)?;
             let composition: String = row.get(1)?;
+            let nature: String = row.get(2)?;
+            let is_req = nature.contains("必修");
+            let is_lim = nature.contains("限选");
             for name in group_names(&composition).collect::<BTreeSet<_>>() {
                 if query.is_empty() || name.to_lowercase().contains(&query) {
-                    let (lesson_count, codes) = groups.entry(name.to_owned()).or_default();
+                    let (lesson_count, codes, req_codes, req_lim_codes) =
+                        groups.entry(name.to_owned()).or_default();
                     *lesson_count += 1;
                     codes.insert(code.clone());
+                    if is_req {
+                        req_codes.insert(code.clone());
+                        req_lim_codes.insert(code.clone());
+                    } else if is_lim {
+                        req_lim_codes.insert(code.clone());
+                    }
                 }
             }
         }
         let mut groups: Vec<_> = groups
             .into_iter()
-            .map(|(name, (lesson_count, codes))| CatalogGroupOption {
-                name,
-                lesson_count,
-                course_count: codes.len() as i64,
-            })
+            .map(
+                |(name, (lesson_count, codes, req_codes, req_lim_codes))| CatalogGroupOption {
+                    name,
+                    lesson_count,
+                    course_count: codes.len() as i64,
+                    required_course_count: req_codes.len() as i64,
+                    required_and_limited_course_count: req_lim_codes.len() as i64,
+                },
+            )
             .collect();
         groups.sort_by(|a, b| {
             b.lesson_count
@@ -852,10 +868,34 @@ impl Db {
         term_id: &str,
         jxb_id: Option<&str>,
     ) -> Result<()> {
+        self.set_pick_if_unchanged(id, code, term_id, jxb_id, None)
+    }
+
+    pub fn set_pick_if_unchanged(
+        &mut self,
+        id: &str,
+        code: &str,
+        term_id: &str,
+        jxb_id: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_watchlist(&tx, id)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM watchlists w JOIN watchlist_codes c ON w.id=c.watchlist_id
+            WHERE w.id=?1 AND c.code=?2 AND (w.term_id=?3 OR w.term_id=''))",
+            params![id, code, term_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(AppError::Input("方案的学期或课号已变更，请重新选择班次。"));
+        }
+        if let Some(expected) = expected {
+            let current:Option<String> = tx.query_row("SELECT jxb_id FROM watchlist_picks WHERE watchlist_id=?1 AND code=?2 AND term_id=?3",params![id,code,term_id],|r|r.get(0)).optional()?;
+            if current.as_deref().unwrap_or("") != expected {
+                return Err(AppError::Input("本地选班已更新，已保留本地选择。"));
+            }
+        }
         let timestamp = now();
         let changed = if let Some(jxb_id) = jxb_id {
             let changed = tx.execute(
@@ -874,8 +914,8 @@ impl Db {
             changed
         } else {
             tx.execute(
-                "DELETE FROM watchlist_picks WHERE watchlist_id=?1 AND code=?2",
-                params![id, code],
+                "DELETE FROM watchlist_picks WHERE watchlist_id=?1 AND code=?2 AND term_id=?3",
+                params![id, code, term_id],
             )?
         };
         if changed > 0 {
@@ -928,6 +968,11 @@ impl Db {
             ));
         }
         if replace_existing {
+            let mut removed = plan_data::plan_codes(&tx, id)?;
+            for code in &codes {
+                removed.remove(code);
+            }
+            plan_data::prune(&tx, id, &removed)?;
             let retained = serde_json::to_string(&codes)?;
             tx.execute("DELETE FROM watchlist_codes WHERE watchlist_id=?1
                 AND code NOT IN (SELECT value FROM json_each(?2))", params![id, retained])?;
@@ -1050,15 +1095,23 @@ impl Db {
         let mut detail = detail;
         detail.moderator_remark.get_or_insert_with(String::new);
         let id = detail.id;
-        let related = detail
+        // A same-code summary may update a cached score without replacing omitted fields.
+        for item in detail
             .same_code_courses
             .take()
             .into_iter()
             .flatten()
-            .chain(detail.same_teacher_courses.take().into_iter().flatten())
-            .filter(|course| course.id != id);
-        // Related courses may already have fresher independent search or detail data.
-        for item in related {
+            .filter(|course| course.id != id)
+        {
+            upsert_course(&tx, item, &timestamp, false)?;
+        }
+        for item in detail
+            .same_teacher_courses
+            .take()
+            .into_iter()
+            .flatten()
+            .filter(|course| course.id != id)
+        {
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM courses WHERE id=?1)",
                 [item.id],
@@ -1368,7 +1421,8 @@ fn upsert_course(
     let has_target_years = item.target_years.is_some();
     let has_categories = item.categories.is_some();
     let has_teacher = item.main_teacher.is_some();
-    let has_rating = item.rating.is_some();
+    let has_avg = item.rating.as_ref().is_some_and(|r| r.avg.is_some());
+    let has_score = item.rating.as_ref().is_some_and(|r| r.score.is_some());
     let has_count = item.rating.as_ref().is_some_and(|r| r.count.is_some());
     let has_remark = item.moderator_remark.is_some();
     let teacher = item.main_teacher.map(TeacherInfo::from);
@@ -1407,17 +1461,17 @@ fn upsert_course(
             main_teacher_title=CASE WHEN ?28 THEN excluded.main_teacher_title ELSE courses.main_teacher_title END,
             rating_count=CASE WHEN ?31 THEN excluded.rating_count ELSE courses.rating_count END,
             rating_avg=CASE WHEN ?29 THEN excluded.rating_avg ELSE courses.rating_avg END,
-            rating_score=CASE WHEN ?29 THEN excluded.rating_score ELSE courses.rating_score END,
+            rating_score=CASE WHEN ?32 THEN excluded.rating_score ELSE courses.rating_score END,
             rating_dist_json=CASE WHEN ?30 THEN excluded.rating_dist_json
                 WHEN ?31 AND excluded.rating_count != courses.rating_count THEN '[0,0,0,0,0]'
                 ELSE courses.rating_dist_json END,
             detail_fetched_at=CASE
-                WHEN ?29 AND ((?31 AND excluded.rating_count != courses.rating_count)
-                    OR ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
+                WHEN (?31 AND excluded.rating_count != courses.rating_count)
+                    OR (?29 AND ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
                 ELSE courses.detail_fetched_at END,
             reviews_fetched_at=CASE
-                WHEN ?29 AND ((?31 AND excluded.rating_count != courses.rating_count)
-                    OR ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
+                WHEN (?31 AND excluded.rating_count != courses.rating_count)
+                    OR (?29 AND ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
                 ELSE courses.reviews_fetched_at END,
             moderator_remark=CASE WHEN ?21 THEN excluded.moderator_remark ELSE courses.moderator_remark END,
             summary_fetched_at=excluded.summary_fetched_at
@@ -1431,7 +1485,7 @@ fn upsert_course(
         teacher.as_ref().map_or("", |teacher| &teacher.title), rating.count, rating.avg, rating.score,
         serde_json::to_string(&rating.distribution)?, item.moderator_remark, timestamp, has_remark,
         has_credit, has_department, has_language, has_last_semester, has_target_years,
-        has_categories, has_teacher, has_rating, update_distribution, has_count,
+        has_categories, has_teacher, has_avg, update_distribution, has_count, has_score,
     ])?;
     Ok(())
 }
@@ -2265,5 +2319,216 @@ mod tests {
         let course = db.course(2).unwrap().unwrap();
         assert!(course.reviews_fetched_at.is_some());
         assert_eq!(course.cached_review_count, 0);
+    }
+
+    #[test]
+    fn partial_ratings_keep_independent_fields_and_cache_freshness() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let row = |rating| api_item(json!({"id":1,"code":"CS1501","name":"课程","rating":rating}));
+        db.store_detail(row(json!({"avg":4.3,"score":4.1,"count":8})))
+            .unwrap();
+        db.store_reviews(1, &[], &[]).unwrap();
+        db.store_courses(vec![row(json!({"score":4.2}))]).unwrap();
+        let c = db.course(1).unwrap().unwrap();
+        assert_eq!((c.rating.avg, c.rating.score), (4.3, 4.2));
+        assert!(c.reviews_fetched_at.is_some());
+        db.store_courses(vec![row(json!({"avg":4.7}))]).unwrap();
+        let c = db.course(1).unwrap().unwrap();
+        assert_eq!((c.rating.avg, c.rating.score), (4.7, 4.2));
+        assert!(c.reviews_fetched_at.is_none());
+        db.store_detail(api_item(
+            json!({"id":2,"code":"CS1501","name":"课程","same_code_courses":[
+                {"id":1,"code":"CS1501","name":"新摘要","rating":{"score":4.9}}
+            ]}),
+        ))
+        .unwrap();
+        let c = db.course(1).unwrap().unwrap();
+        assert_eq!((c.rating.avg, c.rating.score), (4.7, 4.9));
+        assert_eq!(c.name, "新摘要");
+    }
+
+    #[test]
+    fn plan_state_survives_reopen_and_audit_is_atomic_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.list_watchlists().unwrap()[0].id.clone();
+        db.set_watchlist_term(&id, TERM, "专业").unwrap();
+        db.add_codes(&id, &["A".into(), "B".into(), "C".into(), "D".into()])
+            .unwrap();
+        db.replace_catalog_lessons(
+            TERM,
+            &[
+                catalog_lesson("a", "A", "", ""),
+                catalog_lesson("b", "A", "", ""),
+                catalog_lesson("b1", "B", "", ""),
+            ],
+            "1",
+        )
+        .unwrap();
+        db.set_watchlist_pick(&id, "A", TERM, Some("a")).unwrap();
+        db.set_watchlist_pick(&id, "B", TERM, Some("b1")).unwrap();
+        assert!(db.set_watchlist_pick(&id, "A", OTHER_TERM, None).is_err());
+        assert!(db.set_watchlist_pick(&id, "X", TERM, None).is_err());
+        assert!(db
+            .set_pick_if_unchanged(&id, "A", TERM, Some("b"), Some(""))
+            .is_err());
+        let mut rush = db.get_rush_plan(&id, None).unwrap();
+        rush.course_order.push("A".into());
+        rush.class_ranks
+            .insert("A".into(), vec!["a".into(), "b".into()]);
+        rush.locked_codes.push("A".into());
+        rush.done_codes.push("A".into());
+        db.save_rush_plan(rush).unwrap();
+        let snap = db.save_trial_snapshot(&id, false).unwrap();
+        assert_eq!(snap.entries[0].backup_jxb_ids, ["b"]);
+        assert_eq!(snap.entries[0].teacher, "甲老师");
+        assert!(db
+            .save_trial_snapshot(&id, false)
+            .unwrap_err()
+            .to_string()
+            .contains("覆盖"));
+        let mut audit = db
+            .save_lottery_audit(
+                serde_json::from_value(json!({
+                    "watchlistId":id,"termId":TERM,"updatedAt":"","items":{
+                        "A":{"status":"switched","actualJxbId":"b"},
+                        "B":{"status":"dropped","note":"落选"},
+                        "C":{"status":"unreviewed"},"D":{"status":"matched"}
+                    },"extraCodes":["E","E"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        drop(db);
+        let mut db = Db::open(dir.path()).unwrap();
+        assert_eq!(
+            db.get_lottery_audit(&id).unwrap().unwrap().items["B"]
+                .note
+                .as_deref(),
+            Some("落选")
+        );
+        audit.items.get_mut("D").unwrap().status = crate::models::LotteryAuditStatus::Switched;
+        db.save_lottery_audit(audit.clone()).unwrap();
+        assert!(db.apply_lottery_audit_to_plan(&id, true).is_err());
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "a");
+        assert_eq!(db.get_rush_plan(&id, None).unwrap().course_order, ["A"]);
+        audit.items.remove("D");
+        db.save_lottery_audit(audit).unwrap();
+        let result = db.apply_lottery_audit_to_plan(&id, true).unwrap();
+        assert_eq!(
+            (
+                result.switched_count,
+                result.added_extra_count,
+                result.added_to_rush_count
+            ),
+            (1, 1, 1)
+        );
+        // B3-REVIEW-01: dropped course must clear its old picked class from watchlist_picks
+        assert!(!db.watchlist_picks(&id).unwrap().contains_key("B"));
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "b");
+        let result = db.apply_lottery_audit_to_plan(&id, true).unwrap();
+        assert_eq!(
+            (
+                result.switched_count,
+                result.added_extra_count,
+                result.added_to_rush_count
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            db.get_rush_plan(&id, None).unwrap().course_order,
+            ["A", "B"]
+        );
+        let mut rush_done = db.get_rush_plan(&id, None).unwrap();
+        rush_done.done_codes = vec!["A".into(), "B".into()];
+        db.save_rush_plan(rush_done).unwrap();
+        let reactivated = db.apply_lottery_audit_to_plan(&id, true).unwrap();
+        assert_eq!(reactivated.added_to_rush_count, 1);
+        assert_eq!(db.get_rush_plan(&id, None).unwrap().done_codes, ["A"]);
+        assert_eq!(
+            serde_json::to_value(db.get_trial_snapshot(&id).unwrap()).unwrap(),
+            serde_json::to_value(snap).unwrap()
+        );
+        assert_eq!(
+            db.save_trial_snapshot(&id, true).unwrap().entries[0]
+                .picked_jxb_id
+                .as_deref(),
+            Some("b")
+        );
+        // Overwriting trial snapshot clears old lottery audit
+        assert!(db.get_lottery_audit(&id).unwrap().is_none());
+        db.connection
+            .execute("UPDATE watchlist_codes SET note='备注' WHERE code='A'", [])
+            .unwrap();
+        let copy = db.duplicate_watchlist(&id, "副本").unwrap();
+        assert_eq!(copy.group_name, "专业");
+        assert_eq!(db.watchlist_codes(&copy.id).unwrap()[0].1, "备注");
+        assert_eq!(db.watchlist_picks(&copy.id).unwrap()["A"].1, "b");
+        assert_eq!(
+            db.get_rush_plan(&copy.id, None).unwrap().watchlist_id,
+            copy.id
+        );
+        assert!(db.get_trial_snapshot(&copy.id).unwrap().is_none());
+        let codes = ["A".into(), "B".into()];
+        assert!(db.remove_codes(&id, &codes, Some(OTHER_TERM)).is_err());
+        assert_eq!(db.watchlist_codes(&id).unwrap().len(), 5);
+        db.remove_codes(&id, &codes, Some(TERM)).unwrap();
+        assert!(db.watchlist_picks(&id).unwrap().is_empty());
+        let clean = db.get_rush_plan(&id, None).unwrap();
+        assert!(
+            clean.class_ranks.is_empty()
+                && clean.course_order.is_empty()
+                && clean.done_codes.is_empty()
+                && clean.locked_codes.is_empty()
+        );
+        // Trial snapshot remains immutable even after removing courses from the current plan
+        assert_eq!(
+            db.get_trial_snapshot(&id).unwrap().unwrap().entries.len(),
+            5
+        );
+        db.remove_code(&copy.id, "A").unwrap();
+        assert_eq!(
+            db.get_rush_plan(&copy.id, None).unwrap().course_order,
+            ["B"]
+        );
+        db.delete_trial_snapshot(&id).unwrap();
+        assert!(db.get_trial_snapshot(&id).unwrap().is_none());
+        assert!(db.get_lottery_audit(&id).unwrap().is_none());
+        db.save_trial_snapshot(&id, false).unwrap();
+        db.delete_watchlist(&id).unwrap();
+        for table in ["rush_plans", "trial_snapshots", "lottery_audits"] {
+            assert_eq!(
+                db.connection
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE watchlist_id=?1"),
+                        [&id],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_duplicate_and_removal_roll_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.list_watchlists().unwrap()[0].id.clone();
+        let codes = ["A".into(), "B".into()];
+        db.add_codes(&id, &codes).unwrap();
+        db.connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_copy BEFORE INSERT ON watchlist_codes WHEN NEW.code='B'
+            BEGIN SELECT RAISE(ABORT,'stop'); END;
+            CREATE TEMP TRIGGER fail_remove BEFORE DELETE ON watchlist_codes WHEN OLD.code='B'
+            BEGIN SELECT RAISE(ABORT,'stop'); END;",
+            )
+            .unwrap();
+        assert!(db.duplicate_watchlist(&id, "副本").is_err());
+        assert_eq!(db.list_watchlists().unwrap().len(), 1);
+        assert!(db.remove_codes(&id, &codes, None).is_err());
+        assert_eq!(db.watchlist_codes(&id).unwrap().len(), 2);
     }
 }

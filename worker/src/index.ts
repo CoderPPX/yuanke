@@ -17,7 +17,7 @@ const PAGINATION = ["page", "page_size"] as const;
 const communityRoutes: Array<{ path: RegExp; upstream: string; query?: readonly string[] }> = [
   { path: /^courses$/, upstream: "course/", query: ["q", "department", "categories", "order_by", ...PAGINATION] },
   { path: /^course\/([0-9]+)$/, upstream: "course/$1" },
-  { path: /^course\/([0-9]+)\/reviews$/, upstream: "course/$1/review/", query: ["order_by", ...PAGINATION] },
+  { path: /^course\/([0-9]+)\/reviews$/, upstream: "course/$1/review", query: ["order_by", ...PAGINATION] },
   { path: /^course\/([0-9]+)\/trend$/, upstream: "course/$1/review/trend" },
   { path: /^teachers$/, upstream: "teacher/", query: ["q", ...PAGINATION] },
   { path: /^teacher\/([0-9]+)$/, upstream: "teacher/$1" },
@@ -117,10 +117,12 @@ async function community(request: Request, url: URL, signal: AbortSignal): Promi
   } as const;
   try {
     let response = await fetch(upstream, options);
-    if (upstream.pathname.endsWith("/review/") && (response.status === 307 || response.status === 308)) {
-      // Only the canonical spelling of the same review URL may receive the credential.
+    if ((upstream.pathname.endsWith("/review") || upstream.pathname.endsWith("/review/")) && [301, 302, 307, 308].includes(response.status)) {
+      // Only the canonical trailing-slash toggle of the same review URL may receive the credential.
       const canonical = new URL(upstream);
-      canonical.pathname = canonical.pathname.slice(0, -1);
+      canonical.pathname = upstream.pathname.endsWith("/")
+        ? upstream.pathname.slice(0, -1)
+        : upstream.pathname + "/";
       const location = response.headers.get("Location");
       if (location && new URL(location, upstream).href === canonical.href) {
         await response.body?.cancel();
@@ -145,6 +147,16 @@ async function community(request: Request, url: URL, signal: AbortSignal): Promi
   }
 }
 
+function catalogRows(resource: "index" | "term", value: unknown) {
+  if (!Array.isArray(value) || !value.length || !value.every(row =>
+    row && typeof row === "object" && !Array.isArray(row) && (resource === "index"
+      ? typeof row.year === "string" && /^\d{4}-\d{4}$/.test(row.year) && ["string", "number"].includes(typeof row.semester) && /^[123]$/.test(String(row.semester))
+      : typeof row.kch === "string" && row.kch.trim()))) {
+    throw new SyntaxError("无效开课目录");
+  }
+  return publicFields(resource, value);
+}
+
 async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortSignal): Promise<Response> {
   const isIndex = url.pathname === "/api/catalog/index";
   const term = /^\/api\/catalog\/term\/([0-9]{4}-[0-9]{4})[-_]([123])$/.exec(url.pathname);
@@ -157,7 +169,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
   const resource = isIndex ? "index" : "term";
   const edge = typeof caches !== "undefined" ? (caches as CacheStorage & { default?: Cache }).default : undefined;
   const cacheUrl = new URL(url);
-  cacheUrl.searchParams.set("__proxy_version", "5");
+  cacheUrl.searchParams.set("__proxy_version", "6");
   const cacheKey = new Request(cacheUrl);
   const cached = await edge?.match(cacheKey).catch(() => undefined);
   if (cached) {
@@ -168,7 +180,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
   try {
     const snapshot = await env.YUANKE_SNAPSHOT?.get(isIndex ? "catalog:index" : "catalog:term:" + id, "text");
     if (typeof snapshot === "string") {
-      const response = Response.json(publicFields(resource, JSON.parse(snapshot)), {
+      const response = Response.json(catalogRows(resource, JSON.parse(snapshot)), {
         headers: { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400", "X-Cache": "KV-HIT" },
       });
       if (edge && typeof ctx?.waitUntil === "function") {
@@ -186,7 +198,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
     if (!upstream.headers.get("content-type")?.toLowerCase().includes("application/json")) {
       return error(503, "上游暂时触发安全校验，请稍后重试或使用桌面客户端");
     }
-    const response = Response.json(publicFields(resource, await upstream.json()), {
+    const response = Response.json(catalogRows(resource, await upstream.json()), {
       headers: { "Cache-Control": "public, max-age=21600", "X-Cache": "MISS" },
     });
     if (edge && typeof ctx?.waitUntil === "function") {
