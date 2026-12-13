@@ -6,8 +6,6 @@
 - 网页版：[yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
 - 桌面端：[GitHub Releases](https://github.com/onlielll/yuanke/releases/latest)
 
-<img src="docs/demos/landing-preview.gif" alt="源课预览" width="840" />
-
 ## 定位与技术特点
 
 只做本地排课、查冲突、海选核对和抢选准备，无需Jaccount登录，**不做自动抢课或代提交**。
