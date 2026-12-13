@@ -65,7 +65,17 @@ jobs:
           assetNamePattern: YuanKe_[version]_[platform]_[arch][setup][ext]
           tagName: v__VERSION__
           releaseName: "源课 YuanKe v__VERSION__"
-          releaseBody: "查看下方附件下载对应系统安装包（macOS Apple Silicon 选 `aarch64.dmg`，Intel 选 `x64.dmg`，Windows 选 `x64-setup.exe`）。"
+          releaseBody: |
+            查看下方附件下载对应系统安装包：
+            - **macOS (Apple Silicon / M1–M4)**：`*aarch64.dmg`
+            - **macOS (Intel)**：`*x64.dmg`
+            - **Windows (x64)**：`*x64-setup.exe`
+
+            > **macOS 首次打开提示「已损坏」或「无法验证开发者」**
+            > 本项目为个人开源软件，未使用 Apple 付费签名。将「源课」拖入「应用程序」后，在终端执行一次以下命令即可正常打开：
+            > ```bash
+            > xattr -cr /Applications/源课.app
+            > ```
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
@@ -91,3 +101,11 @@ jobs:
             name=${url##*/}
             jq -e --arg name "$name" 'any(.[]; .name == $name) and any(.[]; .name == ($name + ".sig"))' <<< "$assets" > /dev/null
           done
+
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.publish-tauri.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f draft=false -f make_latest=true > /dev/null

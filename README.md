@@ -2,117 +2,156 @@
 
 # 源课（YuanKe）
 
-面向上海交通大学同学的开源跨平台选课与排课工具，支持 **Web 网页端** 与 **macOS / Windows 桌面端**。
+**上海交通大学开源跨平台选课与排课工作台**  
+本地周课表排课 · 空闲时段挑通识 · 海选核对与抢选清单 · 纯 BYOK 口碑趋势
 
 [![Release](https://img.shields.io/github/v/release/onlielll/yuanke?label=Release&color=b81d33)](https://github.com/onlielll/yuanke/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-46547c.svg)](LICENSE)
 [![Web App](https://img.shields.io/badge/Web-%E7%BD%91%E9%A1%B5%E6%8E%92%E8%AF%BE-2b6b5d.svg)](https://yuanke-4qi.pages.dev)
+[![Stack](https://img.shields.io/badge/Tauri%202-React%2019%20%2B%20Rust-5b6378.svg)](#architecture--privacy)
 
-[**官网主页**](https://yuanke-app.xyz) · [**直接开始网页排课**](https://yuanke-4qi.pages.dev) · [**下载桌面客户端**](https://github.com/onlielll/yuanke/releases/latest)
+[**官网主页**](https://yuanke-app.xyz) · [**打开网页版**](https://yuanke-4qi.pages.dev) · [**下载客户端**](https://github.com/onlielll/yuanke/releases/latest) · [**提交反馈**](https://github.com/onlielll/yuanke/issues)
 
 <br />
 
-<img src="docs/demos/landing-preview.gif" alt="源课官网与核心能力演示" width="880" />
+<img src="docs/demos/landing-preview.gif" alt="YuanKe Preview" width="880" />
 
 </div>
 
 ---
 
-## 从试排到抢选 · v0.4.5
+## Highlights
 
-打开[网页版](https://yuanke-4qi.pages.dev)就能排课，无需登录或填写 Key。也可以在 [Releases](https://github.com/onlielll/yuanke/releases/latest) 下载 macOS（Apple Silicon 或 Intel）或 Windows x64 安装包。
+- **专业导入与多时段课表** — 按学期与专业载入公开开课目录，多时段课程直接铺在周课表上，悬浮聚光灯联动全周时段，精确到周次的位掩码冲突检测（单双周共存无误报）。
+- **空白时段找通识 / 体育** — 点击课表任意空闲格，反向筛选当学期不撞课的通识核心、公选与体育课；支持「智能排课」按早八、空闲半天、连堂等偏好生成无冲突组合。
+- **海选核对与抢选清单** — 支持海选前留档、粘贴教务课号/教学班号快速核对海选结果、落选一键回流抢选清单；抢选清单支持拖动排 1/2/3 顺位并与周课表双向联动。
+- **全校开课检索与社区口碑（BYOK）** — 检索页实时标出与当前课表冲突的班次并一步选定；按需填入个人选课社区只读 API Key 后，即可查看同课教师对比、历年均分趋势与学生评价。
+- **离线导出与跨端流转** — 支持高清课表 PNG、9:19.5 手机锁屏壁纸 PNG、含单双周的 `.ics` 校历日历与纯本地 `.xlsx`；跨端使用 `YKS1:` 迁移完整方案，搭子拼课表使用 `YK1:` 查找共同空闲时段。
 
-**源课只帮你规划和核对，正式选课仍需在交大教务系统提交。**
+<details>
+<summary><strong>界面预览（点击展开）</strong></summary>
 
-### 1. 按专业一键载入，跟着右侧引导选班
+<br />
 
-选好学期和专业，载入推荐课程。右侧选课引导会把同一门课的多个可选时段铺在周课表上。鼠标悬浮时，聚光灯会突出该班的所有上课时段，方便看清一周上几次、在哪几天上。
+| 按专业载入与排课 | 空闲时段筛通识 |
+| :---: | :---: |
+| <img src="docs/demos/import-by-major.gif" alt="按专业载入与智能排课" width="430" /> | <img src="docs/demos/free-slot-gened.gif" alt="空闲时段不撞课筛通识" width="430" /> |
 
-冲突检测会核对实际周次，单周和双周可以共用同一时段。想避开早八，可以用「智能排课」生成候选方案，再对比不同安排。
+| 全校检索与教师对比 | 移动端适配 |
+| :---: | :---: |
+| <img src="docs/demos/compare-teachers.gif" alt="全校开课检索与同课老师对比" width="430" /> | <img src="docs/demos/mobile-view.gif" alt="移动端课表适配" width="210" /> |
 
-<img src="docs/demos/import-by-major.gif" alt="按专业载入与智能排课" width="880" />
+</details>
 
-### 2. 从空白时段挑通识与体育课
+---
 
-点击周课表的空白时段，或打开「选课助手」，按时段和校区找不撞课的班次。没有 Key 时，源课根据开课目录里的课程性质、课名、院系和课号近似筛选。连接选课社区后，可以按通识模块精确筛选并参考评分。学分认定请以培养方案为准。
+## Quick Start
 
-<img src="docs/demos/free-slot-gened.gif" alt="空闲时段不撞课筛通识" width="880" />
+- **网页版（推荐，免安装）**：直接访问 [yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)，无需登录或配置 Key 即可完成全部排课与导出。
+- **桌面客户端**：前往 [GitHub Releases](https://github.com/onlielll/yuanke/releases/latest) 下载对应安装包：
+  - **macOS (Apple Silicon / M1–M4)**：`*aarch64.dmg`
+  - **macOS (Intel)**：`*x64.dmg`
+  - **Windows (x64)**：`*x64-setup.exe`
 
-### 3. 海选核对与抢选清单
+> [!TIP]
+> **macOS 首次打开提示「已损坏」或「无法验证开发者」**  
+> 本项目为个人开源软件，未购买 Apple 开发者年度签名。将「源课」拖入「应用程序」后，打开终端执行一次即可正常启动：
+> ```bash
+> xattr -cr /Applications/源课.app
+> ```
 
-1. 海选前在「海选 · 对比」保存试选方案快照，记下当时选定的班次。
-2. 出结果后逐门核对海选结果，把落选课程一键放回抢选清单。
-3. 上下拖动班次排好第 1、2、3 顺位。首选和周课表双向联动，改动一处，另一处跟着更新。抢选时一键复制课号，首选满班就看下一顺位。
+---
 
-### 4. 全校开课检索、同课老师对比与评分趋势
+## Web vs Desktop
 
-在「本学期开课库」按课号、课名、老师或学院搜索。核对老师、时间和教室后，点「加入并选定此班」。同一门课可以直接改选，其他课占用的时段会标出冲突。还没想好跟哪位老师上课，可以点「仅加待选」。
-
-按需连接选课社区后，可以对比同课老师的评分分布、评价人数和历年各学期的评分趋势，阅读评价正文，或导出 AI 选课分析包自行对比。
-
-<img src="docs/demos/compare-teachers.gif" alt="全校开课检索与同课老师对比" width="880" />
-
-### 5. 导出课表、换设备和找搭子
-
-- **图片**可选高清课表 PNG 或手机锁屏壁纸 PNG（9:19.5，1080 × 2340）。壁纸顶部为时钟和日期留白，周末有课时才扩展到周六或周日。
-- **日历**按校历生成 `.ics`，保留实际上课周次和单双周。若缺少开学日期，按提示选择第一周的周一。
-- **表格**支持网页版与桌面端纯本地生成 `.xlsx`。网页版可以直接导出方案，桌面端需先同步课程数据。
-- **换设备**用 `YKS1:` 口令迁移完整方案，包括学期、专业、课号、选班记录和星标。手机浏览器可切换单日和整周视图。
-- **搭子拼课表**用 `YK1:` 口令分享上课时段，找出共同空闲时段。只发给愿意分享日程的人。
-
-<img src="docs/demos/mobile-view.gif" alt="移动端课表适配" width="320" />
-
-## 网页版与桌面端对比
-
-| 功能 | 网页版 | 桌面端（macOS / Windows） |
-| :--- | :--- | :--- |
+| 能力 | Web 网页版 | Desktop 客户端（macOS / Windows） |
+| :--- | :---: | :---: |
 | 按专业载入、选课引导、智能排课、全校检索 | 支持 | 支持 |
 | 空白时段筛通识与体育、抢选清单、海选核对 | 支持 | 支持 |
 | 高清课表 PNG、手机壁纸 PNG、`.ics` 日历 | 支持 | 支持 |
-| 本地 `.xlsx` 导出 | 支持 | 支持 |
-| `YKS1:` 方案迁移、`YK1:` 搭子拼课表 | 支持 | 支持 |
-| 选课社区评分与评价（BYOK） | HTTPS 无状态代理转发 | 本机直连 |
-| 个人 Key | 浏览器 localStorage | 系统钥匙串 / 凭据管理器 |
-| 方案与目录 | 浏览器本地存储（IndexedDB） | 本机 SQLite，已下载数据可离线查看 |
-| 教务系统（JWC）原生窗口只读导入课号 | 可手动粘贴课号 | 支持 |
+| 纯本地 `.xlsx` 表格导出 | 支持 | 支持 |
+| `YKS1:` 完整方案迁移、`YK1:` 搭子拼课表 | 支持 | 支持 |
+| 社区评分与评价（BYOK） | 无状态 HTTPS 代理转发 | 本机直连 |
+| 本地存储与凭据 | IndexedDB + `localStorage` | SQLite（离线可用）+ 系统钥匙串 / 凭据管理器 |
+| 教务系统（JWC）原生只读窗口导入课号 | 手动粘贴课号 | 支持 |
 
-## 数据来源、隐私与访问频率
+---
 
-- **公开目录**来自 Course+。方案保存在当前设备，清除浏览器站点数据前请先导出方案口令。
-- **社区数据只用个人 Key（BYOK）**。在[选课社区](https://course.sjtu.plus/api-key)生成只读 Key，填入「偏好设置」。源课不提供共享 Key，不索取或保存 jAccount 密码。网页端经 HTTPS 的 `X-Jcourse-Key` 请求头传递凭据。桌面端优先使用系统 Keychain 或 Windows 凭据管理器，受限时可回退到本地文件（Unix 权限 `0600`）。
-- **服务端不存储或缓存社区评分、评价或 Key**。`/api/jcourse/*` 始终使用 `Cache-Control: no-store`。客户端可在本机缓存查询结果，减少重复请求。导出材料仅供个人选课参考，请勿公开转载他人评价。
-- **礼貌访问**。桌面客户端和 Node 代理串行访问社区上游，请求间隔至少 250 毫秒。遇到 `429` 按 `Retry-After` 提示等待，遇到 `403` 停止请求并检查权限。
+## Architecture & Privacy
 
-## 架构与自托管
+源课坚持 **Local-First** 与 **纯 BYOK（Bring Your Own Key）** 原则：排课数据仅存于用户本地，服务端零账号、零社区内容存储。
 
-React、TypeScript 和 Vite 构建两端共用的界面。排课与冲突检测在本机完成。桌面端通过 Tauri 2 调用 Rust 和 SQLite，网页端通过浏览器存储与只读接口工作。
+```mermaid
+flowchart LR
+  subgraph Client["客户端（Local-First）"]
+    Web["Web App<br/>React 19 + IndexedDB"]
+    Desktop["Desktop App<br/>Tauri 2 + Rust + SQLite"]
+  end
 
-- Cloudflare Pages 托管静态页面，Worker 提供公开目录和社区只读转发。可选 KV 仅用于公开开课目录。参见 [Worker 部署](worker/README.md) 和 [目录快照脚本](scripts/README.md)。
-- 正式网页版默认通过 `https://api.yuanke-app.xyz` 读取社区数据，可在偏好设置中更改。自托管可使用[无状态 Node 代理](server/README.md)，配置 HTTPS 并避免记录凭据。
+  subgraph Public["公开开课目录"]
+    Catalog["Course+ 公开快照<br/>Cloudflare Pages / Worker KV"]
+  end
 
-## 本地开发与测试
+  subgraph Community["选课社区（BYOK · 个人只读 Key）"]
+    Proxy["无状态只读代理<br/>api.yuanke-app.xyz（no-store）"]
+    JCourse["course.sjtu.plus"]
+  end
 
-建议使用 Node.js 22.18+ 和 pnpm，方便直接运行导入 TypeScript 的测试。桌面开发另需 Rust stable，macOS 需 Xcode Command Line Tools，Windows 需 Visual Studio C++ 构建工具与 WebView2。
+  Web --> Catalog
+  Desktop --> Catalog
+  Web -- "X-Jcourse-Key (HTTPS)" --> Proxy --> JCourse
+  Desktop -- "本机直连（钥匙串）" --> JCourse
+```
+
+- **不碰教务密码**：不索取、不保存 jAccount 账号或密码，不提供自动抢课或代提交；正式选课均由学生在交大教务系统亲自完成。
+- **零社区内容落盘**：Cloudflare Worker、KV 与国内代理仅转发请求，`Cache-Control: no-store`，不缓存、不复制任何评分或评价，不内置共享 Key。
+- **礼貌限流**：上游只读请求带队列节流（`429` 遵守 `Retry-After` 退避，`403` 立即停止），避免给选课社区造成额外负载。
+
+---
+
+## Project Layout
+
+```text
+.
+├── src/                  # React 19 + TypeScript + Tailwind v4 双端共用前端
+│   ├── components/       # 周课表、抢选清单、海选核对、选课助手、导出与趋势图
+│   ├── pages/            # 课表、全校检索、意向星标、偏好设置
+│   └── lib/              # 位掩码排课引擎、解析器、导出器与 web/ 模块化存储层
+├── src-tauri/            # Tauri 2 Rust 后端（SQLite、系统钥匙串、原生导出、自动更新）
+├── worker/               # Cloudflare Worker（公开开课目录缓存 + 无状态社区透传）
+├── server/               # 静态官网（yuanke-app.xyz）与零依赖国内无状态 Node 代理
+└── scripts/              # 目录快照构建脚本、单元测试与属性回归测试套件
+```
+
+---
+
+## Development & Testing
+
+环境要求：**Node.js 22.18+**、`pnpm`；桌面端开发另需 Rust stable 工具链。
 
 ```bash
 pnpm install
 
-# 按平台选择开发服务
+# 启动开发预览（Web / Desktop）
 pnpm dev
 pnpm tauri dev
 
-# 构建网页与桌面安装包
+# 生产构建
 pnpm build
 pnpm tauri build
 
-# 前端与代理属性测试、代理集成测试、桌面端测试
+# 运行全量测试（前端单元测试 + 属性回归测试 + 代理集成测试 + Rust 后端测试）
 node --test scripts/*.test.mjs server/review-proxy-properties.test.mjs
 node --test server/review-proxy.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-## 开源协议与说明
+自托管部署说明见 [worker/README.md](worker/README.md)、[server/README.md](server/README.md) 与 [scripts/README.md](scripts/README.md)。
 
-本项目基于 [MIT License](LICENSE) 开源，为个人非商业项目，与上海交通大学无隶属关系。
+---
 
-项目与 `SJTU-jCourse/next`（AGPL-3.0）无代码耦合，仅作为公开只读 API 的独立客户端；第三方开源组件致谢见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+## License & Disclaimer
+
+- 本项目基于 [MIT License](LICENSE) 开源，为个人非商业项目，与上海交通大学无任何隶属关系。
+- 开课目录来源于公开的 Course+ 数据，课程评价通过用户个人只读 Key 实时读取自 [course.sjtu.plus](https://course.sjtu.plus)；项目与 `SJTU-jCourse/next`（AGPL-3.0）无代码耦合。
+- 第三方开源组件致谢见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
