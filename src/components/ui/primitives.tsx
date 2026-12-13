@@ -96,7 +96,7 @@ export function ActionTooltip({
       <span
         role="tooltip"
         className={cn(
-          "pointer-events-none hidden md:group-hover/tip:block md:group-focus-within/tip:block tooltip-enter absolute top-full z-40 mt-2 w-max max-w-64 whitespace-normal break-words text-left rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-normal leading-snug text-secondary shadow-[0_6px_20px_rgba(32,30,28,0.12)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]",
+          "pointer-events-none hidden md:group-hover/tip:block md:group-has-[:focus-visible]/tip:block tooltip-enter absolute top-full z-40 mt-2 w-max max-w-64 whitespace-normal break-words text-left rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-normal leading-snug text-secondary shadow-[0_6px_20px_rgba(32,30,28,0.12)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]",
           align === "left" && "left-0",
           align === "center" && "left-1/2 -translate-x-1/2",
           align === "right" && "right-0"

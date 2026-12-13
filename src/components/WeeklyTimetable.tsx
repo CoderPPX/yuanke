@@ -15,9 +15,28 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DAYS, PERIOD_TIMES, nextStableCourseColors, layoutDayItems, buildScheduleGridBlocks, focusForBlock, getConflictingCodesFor, matchesGroupName, parityBadge, type ConflictStack, type DayRenderItem, type GridBlock } from "@/lib/timetable";
+import {
+  DAYS,
+  PERIOD_TIMES,
+  nextStableCourseColors,
+  layoutDayItems,
+  buildScheduleGridBlocks,
+  focusForBlock,
+  getConflictingCodesFor,
+  matchesGroupName,
+  matchesHoveredBlock,
+  matchesHoveredStack,
+  conflictsWithHoveredBlock,
+  conflictsWithHoveredStack,
+  parityBadge,
+  type ConflictStack,
+  type DayRenderItem,
+  type GridBlock,
+} from "@/lib/timetable";
+import type { ReviewOverlapGroup } from "@/lib/planReview";
+import { OverlapGuideInspector, type GuideUndoStep } from "@/components/OverlapGuideInspector";
 import { cn } from "@/lib/utils";
-import { isUnrecognizedCourse, slotsOverlap, timePattern } from "@/lib/scheduleEngine";
+import { isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
 import type {
   CourseItem,
   OfferedClassView,
@@ -55,6 +74,12 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   loadingRatingCode = null,
   onlyPicked = false,
   onToggleOnlyPicked,
+  guideOpen = false,
+  guideRequestSeq = 0,
+  overlapGroups = [],
+  onCloseGuide,
+  onRestoreCodes,
+  onAddCourse,
   onPickClass,
   onToggleStar,
   onOpenCourse,
@@ -70,6 +95,12 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   loadingRatingCode?: string | null;
   onlyPicked?: boolean;
   onToggleOnlyPicked?: (value: boolean) => void;
+  guideOpen?: boolean;
+  guideRequestSeq?: number;
+  overlapGroups?: ReviewOverlapGroup[];
+  onCloseGuide?: () => void;
+  onRestoreCodes?: (codes: string[]) => Promise<void>;
+  onAddCourse?: () => void;
   onPickClass: (code: string, jxbId: string | null) => Promise<void>;
   onToggleStar: (courseId: number) => Promise<void>;
   onOpenCourse: (courseId: number) => void;
@@ -96,6 +127,10 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   };
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
   const [resolvingStack, setResolvingStack] = React.useState(false);
+  const [guideSkippedIds, setGuideSkippedIds] = React.useState<string[]>([]);
+  const [guideUndoStack, setGuideUndoStack] = React.useState<GuideUndoStep[]>([]);
+  const [guideHoveredCode, setGuideHoveredCode] = React.useState<string | null>(null);
+  const [guideBusy, setGuideBusy] = React.useState(false);
   const [mobileShelfOpen, setMobileShelfOpen] = React.useState(false);
   const [mobileViewMode, setMobileViewMode] = React.useState<"day" | "week">("day");
   const canIdentifyCodes = schedule.catalogSynced || !schedule.termId;
@@ -163,13 +198,85 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     setHoveredTarget(null);
   }, [onlyPicked, schedule.watchlistId]);
 
+  React.useEffect(() => {
+    if (guideOpen) {
+      setFocus({ activeCode: null });
+      setActiveStackId(null);
+      setHoveredTarget(null);
+    } else {
+      setGuideSkippedIds([]);
+      setGuideUndoStack([]);
+      setGuideHoveredCode(null);
+    }
+  }, [guideOpen, guideRequestSeq, schedule.watchlistId]);
+
   const activeStack = activeStackId ? (stacksById.get(activeStackId) ?? null) : null;
   const activeStackIdRef = React.useRef<string | null>(null);
   activeStackIdRef.current = activeStackId;
-  const hasInspector = Boolean(activeEntry || activeStack);
+  const guideActive = Boolean(guideOpen && !activeEntry && !activeStack);
+  const pendingGuideGroups = React.useMemo(() => {
+    if (guideSkippedIds.length === 0) return overlapGroups;
+    const skipped = new Set(guideSkippedIds);
+    return overlapGroups.filter((g) => !skipped.has(g.id));
+  }, [overlapGroups, guideSkippedIds]);
+  const activeGuideGroup = guideActive ? (pendingGuideGroups[0] ?? null) : null;
+  const guideHighlightCodes = React.useMemo(
+    () => new Set(activeGuideGroup?.entries.map((e) => e.code) ?? []),
+    [activeGuideGroup]
+  );
+
+  const handleGuideChooseCourse = async (
+    groupId: string,
+    keepCode: string,
+    removeCodes: string[]
+  ) => {
+    const targets = removeCodes.filter((c) => c !== keepCode);
+    if (guideBusy || targets.length === 0) return;
+    setGuideBusy(true);
+    try {
+      if (onRemoveCodes) {
+        await onRemoveCodes(targets);
+      } else {
+        for (const code of targets) await onRemoveCode(code);
+      }
+      setGuideUndoStack((prev) => [
+        ...prev.slice(-29),
+        { kind: "choose", groupId, keptCode: keepCode, removedCodes: targets },
+      ]);
+    } finally {
+      setGuideBusy(false);
+    }
+  };
+
+  const handleGuideSkipGroup = (groupId: string) => {
+    setGuideSkippedIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
+    setGuideUndoStack((prev) => [
+      ...prev.slice(-29),
+      { kind: "keep_all", groupId, removedCodes: [] },
+    ]);
+  };
+
+  const handleGuideUndo = async () => {
+    if (guideBusy || guideUndoStack.length === 0) return;
+    const last = guideUndoStack[guideUndoStack.length - 1];
+    setGuideBusy(true);
+    try {
+      if (last.kind === "keep_all") {
+        setGuideSkippedIds((prev) => prev.filter((id) => id !== last.groupId));
+      } else if (last.removedCodes.length > 0 && onRestoreCodes) {
+        await onRestoreCodes(last.removedCodes);
+      }
+      setGuideUndoStack((prev) => prev.slice(0, -1));
+    } finally {
+      setGuideBusy(false);
+    }
+  };
+
+  const hasInspector = Boolean(activeEntry || activeStack || guideActive);
   const closeInspector = () => {
     setActiveCode(null);
     setActiveStackId(null);
+    if (guideActive) onCloseGuide?.();
   };
   const sheetRef = useOverlay(hasInspector && compact, closeInspector);
 
@@ -299,7 +406,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       <div
         className={cn(
           "grid gap-4 items-start",
-          hasInspector && !compact ? "grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+          hasInspector && !compact ? "grid-cols-[minmax(0,1fr)_320px]" : "grid-cols-1"
         )}
       >
         {/* Timetable Card */}
@@ -607,7 +714,15 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           )}
 
           <div className={cn("overflow-x-auto overflow-y-hidden", mobileViewMode === "day" && "hidden md:block")}>
-            <div style={{ minWidth: `${Math.max(760, visibleDays * 145)}px` }}>
+            <div
+              style={{
+                minWidth: `${
+                  hasInspector && !compact
+                    ? Math.max(580, visibleDays * 116)
+                    : Math.max(760, visibleDays * 145)
+                }px`,
+              }}
+            >
               {/* Day headers */}
               <div
                 className="grid border-b border-border bg-surface-subtle/50 text-xs font-semibold text-secondary"
@@ -704,6 +819,35 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                               uniqueBlocks.push(b);
                             }
                           }
+                          const stackMatchesHover =
+                            hoveredTarget !== null && matchesHoveredStack(hoveredTarget, item);
+                          const stackConflictsHover =
+                            hoveredTarget !== null && conflictsWithHoveredStack(hoveredTarget, item);
+                          const stackInGuideGroup =
+                            hoveredTarget === null &&
+                            guideHighlightCodes.size > 0 &&
+                            item.blocks.some((b) => guideHighlightCodes.has(b.code));
+                          const stackMatchesGuideHover =
+                            hoveredTarget === null &&
+                            guideHoveredCode !== null &&
+                            item.blocks.some((b) => b.code === guideHoveredCode);
+                          if (stackMatchesHover && hoveredTarget) {
+                            uniqueBlocks.sort((a, b) =>
+                              a.code === hoveredTarget.code ? -1 : b.code === hoveredTarget.code ? 1 : 0
+                            );
+                          } else if (stackMatchesGuideHover && guideHoveredCode) {
+                            uniqueBlocks.sort((a, b) =>
+                              a.code === guideHoveredCode ? -1 : b.code === guideHoveredCode ? 1 : 0
+                            );
+                          } else if (stackInGuideGroup) {
+                            uniqueBlocks.sort((a, b) =>
+                              guideHighlightCodes.has(a.code) && !guideHighlightCodes.has(b.code)
+                                ? -1
+                                : !guideHighlightCodes.has(a.code) && guideHighlightCodes.has(b.code)
+                                  ? 1
+                                  : 0
+                            );
+                          }
                           // Reserve 1 line for "+ 还有 N 门" whenever more courses exist than rows fit,
                           // so 2-period stack cards never clip the remaining-course indicator.
                           const maxLines = spanRows <= 1 ? 1 : spanRows === 2 ? 2 : spanRows === 3 ? 3 : 5;
@@ -722,25 +866,6 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                             : stackHasPreview
                               ? `${item.uniqueCourseCount} 门待选重叠`
                               : `${item.uniqueCourseCount} 门错周`;
-                          const stackMatchesHover =
-                            hoveredTarget !== null &&
-                            item.blocks.some(
-                              (b) =>
-                                b.code === hoveredTarget.code &&
-                                ((hoveredTarget.jxbId && b.candidateJxbId === hoveredTarget.jxbId) ||
-                                  (hoveredTarget.patternKey && b.patternKey === hoveredTarget.patternKey))
-                            );
-                          const stackConflictsHover =
-                            hoveredTarget !== null &&
-                            !stackMatchesHover &&
-                            hoveredTarget.timeSlots.length > 0 &&
-                            item.blocks.some(
-                              (b) =>
-                                b.code !== hoveredTarget.code &&
-                                (b.rawSlots ?? [b]).some((a) =>
-                                  hoveredTarget.timeSlots.some((t) => slotsOverlap(a, t))
-                                )
-                            );
 
                           return (
                             <button
@@ -762,14 +887,25 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                 "group absolute z-10 flex flex-col overflow-hidden rounded-lg p-1.5 text-left cursor-pointer transition-[opacity,box-shadow] duration-150",
                                 item.hasConflict ? "course-card-conflict" : "course-stack-split",
                                 isStackSelected && "course-card-selected",
-                                hoveredTarget !== null &&
-                                  (stackMatchesHover
-                                    ? "z-20 opacity-100 ring-2 ring-accent shadow-md"
-                                    : stackConflictsHover
-                                      ? "z-15 opacity-100 ring-2 ring-bad"
-                                      : item.hasConflict
-                                        ? "opacity-100"
-                                        : "opacity-40")
+                                hoveredTarget !== null
+                                  ? stackMatchesHover && stackConflictsHover
+                                    ? "z-20 opacity-100 ring-2 ring-bad shadow-lg"
+                                    : stackMatchesHover
+                                      ? "z-20 opacity-100 ring-2 ring-foreground shadow-lg"
+                                      : stackConflictsHover
+                                        ? "z-15 opacity-100 ring-2 ring-bad shadow-md"
+                                        : item.hasConflict
+                                          ? "opacity-100"
+                                          : "opacity-35"
+                                  : guideHighlightCodes.size > 0
+                                    ? stackMatchesGuideHover
+                                      ? "z-20 opacity-100 ring-2 ring-foreground shadow-lg"
+                                      : stackInGuideGroup
+                                        ? guideHoveredCode
+                                          ? "z-15 opacity-75 ring-1 ring-accent/50"
+                                          : "z-15 opacity-100 ring-2 ring-accent/80 shadow-md"
+                                        : "opacity-35"
+                                    : null
                               )}
                             >
                               <div className="flex items-center justify-between gap-1 shrink-0">
@@ -792,21 +928,32 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                               <div className="mt-1 flex-1 min-h-0 space-y-0.5 overflow-hidden">
                                 {shown.map((b) => {
                                   const cIdx = colors.get(b.code) ?? 0;
+                                  const isRowHoverMatched =
+                                    stackMatchesHover && hoveredTarget?.code === b.code;
                                   return (
                                     <div
                                       key={b.code}
-                                      className="flex items-center gap-1.5 rounded bg-surface/85 dark:bg-surface/70 px-1.5 py-0.5 text-[10.5px] leading-tight text-foreground"
+                                      className={cn(
+                                        "flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10.5px] leading-tight",
+                                        isRowHoverMatched
+                                          ? "bg-foreground text-background font-semibold"
+                                          : "bg-surface/85 dark:bg-surface/70 text-foreground"
+                                      )}
                                     >
                                       <span
                                         className="h-1.5 w-1.5 shrink-0 rounded-full"
                                         style={{ backgroundColor: `var(--course-${cIdx}-fill)` }}
                                       />
                                       <span className="truncate font-medium">{b.courseName}</span>
-                                      {b.isPicked && (
+                                      {isRowHoverMatched ? (
+                                        <span className="ml-auto shrink-0 rounded bg-background/20 px-1 text-[9px] font-semibold">
+                                          本班时段
+                                        </span>
+                                      ) : b.isPicked ? (
                                         <span className="ml-auto shrink-0 rounded bg-ok-soft px-1 text-[9px] font-semibold text-ok">
                                           已选
                                         </span>
-                                      )}
+                                      ) : null}
                                     </div>
                                   );
                                 })}
@@ -828,23 +975,24 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                         const isSelected = activeCode === block.code;
                         const isHoverActive = hoveredTarget !== null;
                         const isHoverMatch =
-                          isHoverActive &&
-                          block.code === hoveredTarget.code &&
-                          ((hoveredTarget.jxbId && block.candidateJxbId === hoveredTarget.jxbId) ||
-                            (hoveredTarget.patternKey && block.patternKey === hoveredTarget.patternKey) ||
-                            (!block.optionCount && block.slotMode !== "multi_preview" && !hoveredTarget.jxbId));
+                          isHoverActive && matchesHoveredBlock(hoveredTarget, block);
                         const isHoverSibling =
                           isHoverActive && block.code === hoveredTarget.code && !isHoverMatch;
                         const isHoverConflict =
                           isHoverActive &&
                           !isHoverMatch &&
-                          block.code !== hoveredTarget.code &&
-                          hoveredTarget.timeSlots.length > 0 &&
-                          (block.rawSlots ?? [block]).some((a) =>
-                            hoveredTarget.timeSlots.some((t) => slotsOverlap(a, t))
-                          );
+                          conflictsWithHoveredBlock(hoveredTarget, block);
+                        const isGuideGroupBlock =
+                          !isHoverActive &&
+                          guideHighlightCodes.size > 0 &&
+                          guideHighlightCodes.has(block.code);
+                        const isGuideHoverBlock =
+                          !isHoverActive &&
+                          guideHoveredCode !== null &&
+                          block.code === guideHoveredCode;
                         const isDimmed =
                           !isHoverActive &&
+                          guideHighlightCodes.size === 0 &&
                           ((activeCode !== null && !isSelected && !block.hasConflict) ||
                             (activeStackId !== null && !block.hasConflict));
                         const colorIdx = colors.get(block.code) ?? 0;
@@ -922,10 +1070,18 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                   : "course-card-pending",
                               isSelected && !isHoverActive && "course-card-selected",
                               isDimmed && "course-card-dimmed",
-                              isHoverMatch && "z-20 opacity-100 ring-2 ring-accent shadow-md",
-                              isHoverConflict && "z-15 opacity-100 ring-2 ring-bad",
+                              isHoverMatch && "z-20 opacity-100 ring-2 ring-foreground shadow-lg",
+                              isHoverConflict && "z-15 opacity-100 ring-2 ring-bad shadow-md",
                               isHoverSibling && "opacity-20",
-                              isHoverActive && !isHoverMatch && !isHoverConflict && !isHoverSibling && !isRealConflict && "opacity-40"
+                              isHoverActive && !isHoverMatch && !isHoverConflict && !isHoverSibling && !isRealConflict && "opacity-35",
+                              !isHoverActive && guideHighlightCodes.size > 0 &&
+                                (isGuideHoverBlock
+                                  ? "z-20 opacity-100 ring-2 ring-foreground shadow-lg"
+                                  : isGuideGroupBlock
+                                    ? guideHoveredCode
+                                      ? "z-15 opacity-75 ring-1 ring-accent/50"
+                                      : "z-15 opacity-100 ring-2 ring-accent/80 shadow-md"
+                                    : "opacity-35")
                             )}
                           >
                             <button
@@ -1116,6 +1272,25 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
             />
           </div>
         )}
+
+        {!compact && guideActive && (
+          <div className="sticky top-14 self-start view-enter">
+            <OverlapGuideInspector
+              groupName={schedule.groupName}
+              groups={overlapGroups}
+              skippedGroupIds={guideSkippedIds}
+              colors={colors}
+              busy={guideBusy}
+              undoStack={guideUndoStack}
+              onSkipGroup={handleGuideSkipGroup}
+              onChooseCourse={handleGuideChooseCourse}
+              onUndo={handleGuideUndo}
+              onHoverCode={setGuideHoveredCode}
+              onAddCourse={onAddCourse}
+              onClose={() => onCloseGuide?.()}
+            />
+          </div>
+        )}
       </div>
 
       {/* Mobile / Tablet Bottom Sheet via Portal (single scroll container — prevents nested scroll trap on 1200x720) */}
@@ -1128,7 +1303,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               if (e.target === e.currentTarget) closeInspector();
             }}
           >
-            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={activeEntry ? "选择教学班" : "处理撞课冲突"} tabIndex={-1} className="sheet-enter max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
+            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={activeEntry ? "选择教学班" : guideActive ? "挑出这学期要上的课" : "处理撞课冲突"} tabIndex={-1} className="sheet-enter max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               {activeEntry ? (
                 <CourseSlotInspector
                   inSheet
@@ -1163,6 +1338,22 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                   onInspectCourse={(code) => setActiveCode(code)}
                   onKeepOnly={handleKeepOnlyFromStack}
                   onRemoveOne={onRemoveCode}
+                />
+              ) : guideActive ? (
+                <OverlapGuideInspector
+                  inSheet
+                  groupName={schedule.groupName}
+                  groups={overlapGroups}
+                  skippedGroupIds={guideSkippedIds}
+                  colors={colors}
+                  busy={guideBusy}
+                  undoStack={guideUndoStack}
+                  onSkipGroup={handleGuideSkipGroup}
+                  onChooseCourse={handleGuideChooseCourse}
+                  onUndo={handleGuideUndo}
+                  onHoverCode={setGuideHoveredCode}
+                  onAddCourse={onAddCourse}
+                  onClose={() => onCloseGuide?.()}
                 />
               ) : null}
             </div>

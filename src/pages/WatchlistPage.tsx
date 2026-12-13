@@ -55,8 +55,6 @@ const loadScheduleToolsModal = () =>
   import("@/components/ScheduleToolsModal").then(m => ({ default: m.ScheduleToolsModal }));
 const loadExportDialog = () =>
   import("@/components/ExportDialog").then(m => ({ default: m.ExportDialog }));
-const loadImportReviewModal = () =>
-  import("@/components/ImportReviewModal").then(m => ({ default: m.ImportReviewModal }));
 const loadTrialAuditModal = () =>
   import("@/components/TrialAuditModal").then(m => ({ default: m.TrialAuditModal }));
 const loadRushListPanel = () =>
@@ -68,7 +66,6 @@ const WeeklyTimetable = React.lazy(() =>
 const ImportWatchlistDialog = React.lazy(loadImportWatchlistDialog);
 const ScheduleToolsModal = React.lazy(loadScheduleToolsModal);
 const ExportDialog = React.lazy(loadExportDialog);
-const ImportReviewModal = React.lazy(loadImportReviewModal);
 const TrialAuditModal = React.lazy(loadTrialAuditModal);
 const RushListPanel = React.lazy(loadRushListPanel);
 
@@ -108,11 +105,11 @@ export function WatchlistPage({
   const desktop = isTauriRuntime();
   const [viewMode, setViewMode] = React.useState<"grid" | "list" | "rush">("grid");
   const [onlyPicked, setOnlyPicked] = React.useState(false);
-  const [reviewOpen, setReviewOpen] = React.useState(false);
+  const [guideOpen, setGuideOpen] = React.useState(false);
+  const [guideRequestSeq, setGuideRequestSeq] = React.useState(0);
   const [pendingAutoReviewTarget, setPendingAutoReviewTarget] = React.useState<string | null>(null);
-  const [importTip, setImportTip] = React.useState<{ count: number; groupName: string } | null>(null);
+  const [importTip, setImportTip] = React.useState<{ count: number; groupName: string; overlapCount: number } | null>(null);
   const [trialAuditOpen, setTrialAuditOpen] = React.useState(false);
-  const [returnToReviewAfterImport, setReturnToReviewAfterImport] = React.useState(false);
   const [filterText, setFilterText] = React.useState("");
   const [sortBy, setSortBy] = React.useState<"default" | "score" | "reviews" | "code">("default");
   const [onlyStarred, setOnlyStarred] = React.useState(false);
@@ -174,11 +171,10 @@ export function WatchlistPage({
     setExpandedCodes({});
     setBanner(null);
     setOnlyPicked(false);
-    setReviewOpen(false);
+    setGuideOpen(false);
     setPendingAutoReviewTarget(null);
     setImportTip(null);
     setTrialAuditOpen(false);
-    setReturnToReviewAfterImport(false);
   }, [activeWatchlistId]);
 
   const overlapGroups = React.useMemo(
@@ -196,13 +192,17 @@ export function WatchlistPage({
       return;
     }
     setPendingAutoReviewTarget(null);
-    if (overlapGroups.length > 0) {
+    const isDesktopSide =
+      typeof window !== "undefined" && window.matchMedia("(width >= 80rem)").matches;
+    if (overlapGroups.length > 0 && isDesktopSide) {
+      setViewMode("grid");
       setImportTip(null);
-      setReviewOpen(true);
+      setGuideOpen(true);
     } else {
       setImportTip({
         count: schedule.entries.length,
         groupName: schedule.groupName || "",
+        overlapCount: overlapGroups.length,
       });
     }
   }, [pendingAutoReviewTarget, schedule, activeWatchlistId, overlapGroups.length]);
@@ -462,6 +462,15 @@ export function WatchlistPage({
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
     }
   };
+  const handleRestoreCodes = async (codes: string[]) => {
+    if (!activeWatchlistId || codes.length === 0) return;
+    try {
+      await api.addCodesToWatchlist(activeWatchlistId, codes);
+      await refreshAll();
+    } catch (e) {
+      setBanner({ tone: "bad", text: extractErrorMessage(e) });
+    }
+  };
   const toggleGroupExpand = (code: string) => {
     setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
   };
@@ -559,15 +568,21 @@ export function WatchlistPage({
             </ActionTooltip>
 
             {overlapGroups.length > 0 && (
-              <ActionTooltip tip="集中筛掉时间撞在一起的课，一键只留想上的">
+              <ActionTooltip tip="挑出同时间多选一的课，一边看周课表一边筛掉不上的">
                 <Button
                   variant="outline"
                   size="sm"
-                  className="shrink-0 border-bad/40 bg-bad-soft/50 text-bad hover:border-bad/60 hover:bg-bad-soft"
+                  className={cn(
+                    "shrink-0 border-bad/40 bg-bad-soft/50 text-bad hover:border-bad/60 hover:bg-bad-soft",
+                    guideOpen && viewMode === "grid" && "ring-2 ring-bad/35"
+                  )}
                   disabled={!schedule}
-                  onMouseEnter={() => void loadImportReviewModal()}
-                  onFocus={() => void loadImportReviewModal()}
-                  onClick={() => setReviewOpen(true)}
+                  onClick={() => {
+                    setViewMode("grid");
+                    setImportTip(null);
+                    setGuideOpen(true);
+                    setGuideRequestSeq((n) => n + 1);
+                  }}
                 >
                   <ListChecks className="h-3.5 w-3.5" />
                   处理撞课（{overlapGroups.length}）
@@ -694,23 +709,38 @@ export function WatchlistPage({
         </div>
       )}
 
-      {/* Zero-conflict post-import 1-line tip bar */}
+      {/* Post-import non-blocking 1-line tip bar */}
       {importTip && detail && detail.totalCodes > 0 && viewMode === "grid" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/45 px-3.5 py-2 text-xs text-foreground">
           <span>
             已载入 <strong>{importTip.count}</strong> 门课
             {importTip.groupName ? `（${importTip.groupName}）` : ""}
-            ，对照教务推荐课表：点多出的课可直接移出，漏课点右侧补课。
+            {importTip.overlapCount > 0
+              ? `，含不同方向/分级的多选一课程（${importTip.overlapCount} 组时间重叠）。`
+              : "，对照教务推荐课表：点多出的课可直接移出，漏课点右侧补课。"}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => openImportDialog("paste")}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              补课
-            </Button>
+            {importTip.overlapCount > 0 ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setImportTip(null);
+                  setGuideOpen(true);
+                }}
+              >
+                挑出要上的课
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openImportDialog("paste")}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                补课
+              </Button>
+            )}
             <button
               type="button"
               aria-label="关闭提示"
@@ -819,6 +849,12 @@ export function WatchlistPage({
                 loadingRatingCode={loadingRatingCode}
                 onlyPicked={onlyPicked}
                 onToggleOnlyPicked={() => setOnlyPicked((v) => !v)}
+                guideOpen={guideOpen}
+                guideRequestSeq={guideRequestSeq}
+                overlapGroups={overlapGroups}
+                onCloseGuide={() => setGuideOpen(false)}
+                onRestoreCodes={handleRestoreCodes}
+                onAddCourse={() => openImportDialog("paste")}
                 onPickClass={handlePickClass}
                 onToggleStar={handleToggleStar}
                 onOpenCourse={onOpenCourse}
@@ -1296,10 +1332,6 @@ export function WatchlistPage({
                 onClose={() => {
                   setImportOpen(false);
                   setIsOnboardingImport(false);
-                  if (returnToReviewAfterImport) {
-                    setReturnToReviewAfterImport(false);
-                    setReviewOpen(true);
-                  }
                 }}
                 watchlistId={activeWatchlistId}
                 watchlistName={detail.name}
@@ -1327,21 +1359,6 @@ export function WatchlistPage({
                     setPendingAutoReviewTarget(importedWatchlistId);
                   }
                 }}
-              />
-            </LazyOverlay>
-          )}
-          {reviewOpen && (
-            <LazyOverlay>
-              <ImportReviewModal
-                open
-                schedule={schedule ?? null}
-                onClose={() => setReviewOpen(false)}
-                onAddCourse={() => {
-                  setReviewOpen(false);
-                  setReturnToReviewAfterImport(true);
-                  openImportDialog("paste");
-                }}
-                onCompleted={refreshAll}
               />
             </LazyOverlay>
           )}

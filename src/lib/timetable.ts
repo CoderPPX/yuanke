@@ -58,9 +58,17 @@ export interface ConflictStack {
   startPeriod: number;
   endPeriod: number;
   blocks: GridBlock[];
+  rawBlocks: GridBlock[];
   uniqueCourseCount: number;
   hasConflict: boolean;
   pickedCount: number;
+}
+
+export interface HoverSpotlightTarget {
+  code: string;
+  jxbId: string | null;
+  patternKey: string | null;
+  timeSlots: TimeSlot[];
 }
 
 export type DayRenderItem =
@@ -187,6 +195,7 @@ export function layoutDayItems(blocks: GridBlock[], maxSideBySide = 2): DayRende
       startPeriod,
       endPeriod,
       blocks: sorted,
+      rawBlocks: [...group],
       uniqueCourseCount: uniqueCodes.size,
       hasConflict: group.some((b) => !isPreview(b) && b.hasConflict),
       pickedCount: sorted.filter((b) => b.isPicked).length,
@@ -201,6 +210,49 @@ function isPreview(block: GridBlock) {
 
 function isTransientPreview(block: GridBlock) {
   return block.optionCount == null && isPreview(block);
+}
+
+/**
+ * Pure hover-spotlight predicates ensuring hovered options highlight ALL of their own
+ * weekly sessions (including inside stacks) while red conflict rings ONLY fire on
+ * genuinely occupied (picked or fixed) courses — never on other unpicked options.
+ */
+export function matchesHoveredBlock(
+  hovered: HoverSpotlightTarget,
+  block: GridBlock
+): boolean {
+  if (block.code !== hovered.code) return false;
+  if (hovered.jxbId && block.candidateJxbId === hovered.jxbId) return true;
+  if (hovered.patternKey && block.patternKey === hovered.patternKey) return true;
+  return !block.optionCount && block.slotMode !== "multi_preview" && !hovered.jxbId;
+}
+
+export function conflictsWithHoveredBlock(
+  hovered: HoverSpotlightTarget,
+  block: GridBlock
+): boolean {
+  if (isPreview(block)) return false;
+  if (block.code === hovered.code) return false;
+  if (hovered.timeSlots.length === 0) return false;
+  return (block.rawSlots ?? [block]).some((a) =>
+    hovered.timeSlots.some((t) => slotsOverlap(a, t))
+  );
+}
+
+export function matchesHoveredStack(
+  hovered: HoverSpotlightTarget,
+  stack: ConflictStack
+): boolean {
+  const pool = stack.rawBlocks ?? stack.blocks;
+  return pool.some((b) => matchesHoveredBlock(hovered, b));
+}
+
+export function conflictsWithHoveredStack(
+  hovered: HoverSpotlightTarget,
+  stack: ConflictStack
+): boolean {
+  const pool = stack.rawBlocks ?? stack.blocks;
+  return pool.some((b) => conflictsWithHoveredBlock(hovered, b));
 }
 
 export function getConflictingCodesFor(stack: ConflictStack, keepCode: string): string[] {

@@ -16,9 +16,13 @@ import {
 import {
   buildDisambiguatedPlanLabels,
   buildScheduleGridBlocks,
+  conflictsWithHoveredBlock,
+  conflictsWithHoveredStack,
   getConflictingCodesFor,
   layoutDayBlocks,
   layoutDayItems,
+  matchesHoveredBlock,
+  matchesHoveredStack,
   nextStableCourseColors,
 } from "../src/lib/timetable.ts";
 import { computeReviewOverlapGroups, computeReviewOverlaps } from "../src/lib/planReview.ts";
@@ -1212,6 +1216,121 @@ test("structural invariant: desktop tooltips in primitives.tsx remain display:no
     assert.ok(
       block.includes("group-hover/") && block.includes(":block"),
       `tooltip must toggle display via group-hover: ${block}`
+    );
+  }
+});
+
+// =============================================================================
+// Property 22 (Hover Spotlight): Exact Own-Option Stack Matching & Zero False Preview Conflicts
+// =============================================================================
+test("property: hover spotlight matches all own sessions inside stacks and NEVER flags unpicked multi_preview options as conflicts (200 trials)", () => {
+  const rng = createRng(0x59070022);
+  const mkEntry = (code, patterns, picked = false) => ({
+    code,
+    courseName: `课${code}`,
+    credit: 3,
+    department: "机械动力学院",
+    courseNature: "必修",
+    pickedJxbId: picked ? `${code}-0` : null,
+    allCachedCourses: [],
+    bestOfferedScore: 4.5,
+    totalReviews: 10,
+    offeredClasses: patterns.map((timeSlots, i) => ({
+      picked: picked && i === 0,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: makeLesson(code, `${code}-${i}`, timeSlots),
+    })),
+  });
+
+  for (let trial = 0; trial < 200; trial++) {
+    // Course A has 2 options, BOTH touching Thu 9-10 (plus distinct Mon slots),
+    // alongside unpicked multi_preview courses B & C that also touch Mon 3-4 / Thu 9-10,
+    // and optional fixed course F on Thu 9-10.
+    const includeFixedCollision = rng.bool(0.5);
+    const entryA = mkEntry("CS2001", [
+      [
+        { day: 1, startPeriod: 3, endPeriod: 4, weekMask: 0xffff, weeksText: "1-16周", location: "东上院408" },
+        { day: 4, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东上院408" },
+      ],
+      [
+        { day: 1, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东上院211" },
+        { day: 4, startPeriod: 9, endPeriod: 10, weekMask: 0x5555, weeksText: "1-15单", location: "东上院211" },
+      ],
+    ]);
+    const entryB = mkEntry("CS1001", [
+      [
+        { day: 1, startPeriod: 3, endPeriod: 4, weekMask: 0xffff, weeksText: "1-16周", location: "东中院2-103" },
+        { day: 4, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东中院2-103" },
+      ],
+      [
+        { day: 1, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东中院2-303" },
+      ],
+    ]);
+    const entryC = mkEntry("EE1001", [
+      [{ day: 4, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东上院102" }],
+      [{ day: 5, startPeriod: rng.pick([1, 3, 7]), endPeriod: rng.pick([2, 4, 8]), weekMask: 0xffff, weeksText: "1-16周", location: "东上院102" }],
+    ]);
+    const entries = [entryA, entryB, entryC];
+    if (includeFixedCollision) {
+      entries.push(
+        mkEntry("FX9001", [
+          [{ day: 4, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "上院101" }],
+        ])
+      );
+    }
+
+    const schedule = {
+      watchlistId: `wl-hover-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName: "2025机械动力类",
+      catalogSynced: true,
+      entries,
+    };
+
+    const blocks = buildScheduleGridBlocks(schedule, null);
+    const monItems = layoutDayItems(blocks.filter((b) => b.day === 1), 2);
+    const thuItems = layoutDayItems(blocks.filter((b) => b.day === 4), 2);
+
+    // Pick either option 0 or option 1 of CS2001 as the hovered target
+    const optIdx = rng.int(0, 1);
+    const targetCls = entryA.offeredClasses[optIdx];
+    const hovered = {
+      code: entryA.code,
+      jxbId: targetCls.lesson.jxbId,
+      patternKey: blocks.find((b) => b.candidateJxbId === targetCls.lesson.jxbId)?.patternKey ?? null,
+      timeSlots: targetCls.lesson.timeSlots,
+    };
+
+    // 1) Unpicked multi_preview blocks of OTHER courses (like CS1001 on Mon 3-4) MUST NEVER be flagged as hover conflicts
+    for (const item of monItems) {
+      if (item.kind === "single" && item.block.code === "CS1001") {
+        assert.equal(
+          conflictsWithHoveredBlock(hovered, item.block),
+          false,
+          `trial ${trial}: unpicked multi_preview CS1001 must NEVER flash red when hovering CS2001`
+        );
+      }
+      if (item.kind === "single" && item.block.candidateJxbId === targetCls.lesson.jxbId) {
+        assert.equal(matchesHoveredBlock(hovered, item.block), true);
+      }
+    }
+
+    // 2) On Thu 9-10 stack, BOTH option 0 AND option 1 of CS2001 sit inside the same stack —
+    //    matchesHoveredStack MUST still return true for whichever option is hovered!
+    const thuStack = thuItems.find((it) => it.kind === "stack");
+    assert.ok(thuStack, `trial ${trial}: expected Thu 9-10 stack`);
+    assert.equal(
+      matchesHoveredStack(hovered, thuStack),
+      true,
+      `trial ${trial}: Thu 9-10 stack must match hovered option ${targetCls.lesson.jxbId} via rawBlocks`
+    );
+    // 3) conflictsWithHoveredStack MUST be true IF AND ONLY IF real fixed course FX9001 is present!
+    assert.equal(
+      conflictsWithHoveredStack(hovered, thuStack),
+      includeFixedCollision,
+      `trial ${trial}: stack conflict must equal includeFixedCollision (${includeFixedCollision})`
     );
   }
 });
