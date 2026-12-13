@@ -242,6 +242,26 @@ export function collectOccupiedSlots(entries: ScheduleCourseEntry[]): TimeSlot[]
   return result;
 }
 
+export function conflictingCatalogClasses(entries: ScheduleCourseEntry[], lessons: CatalogLesson[]) {
+  const occupied = buildOccupancyBoard(collectOccupiedSlots(entries));
+  const codes = new Set(entries.map(entry => entry.code));
+  const alternatives = new Map<string, OccupancyBoard>();
+  const conflicts = new Set<string>();
+  for (const lesson of lessons) {
+    let board = occupied;
+    if (codes.has(lesson.code)) {
+      let other = alternatives.get(lesson.code);
+      if (!other) {
+        other = buildOccupancyBoard(collectOccupiedSlots(entries.filter(entry => entry.code !== lesson.code)));
+        alternatives.set(lesson.code, other);
+      }
+      board = other;
+    }
+    if (lessonConflictsWithBoard(lesson, board)) conflicts.add(lesson.jxbId);
+  }
+  return conflicts;
+}
+
 interface CompiledCandidate {
   offered: OfferedClassView;
   cells: Uint8Array;

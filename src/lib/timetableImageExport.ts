@@ -33,6 +33,7 @@ const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Mic
 
 function fittedText(ctx: CanvasRenderingContext2D, value: string, width: number) {
   if (ctx.measureText(value).width <= width) return value;
+  if (ctx.measureText("…").width > width) return "";
   let result = "";
   for (const char of value) {
     if (ctx.measureText(result + char + "…").width > width) break;
@@ -46,7 +47,31 @@ export async function timetableImage(plan: string, term: string, entries: Schedu
   const left = 106, top = 167, column = 166, row = 68;
   const right = left + column * DAYS.length;
   const bottom = top + row * PERIOD_TIMES.length;
-  const width = right + 28, height = bottom + 66;
+  return renderTimetable(plan, term, entries, blocks, colors, {
+    left, top, column, row, right, bottom, width: right + 28, height: bottom + 66,
+    visibleDays: DAYS.length, margin: 28, wallpaper: false,
+  });
+}
+
+export function computeWallpaperLayout(visibleDays: number) {
+  const width = 540, height = 1170, margin = 16, left = 60, top = 384, row = 48;
+  const right = width - margin;
+  const days = Math.min(7, Math.max(5, visibleDays));
+  return {
+    width, height, margin, left, right, top, row, bottom: top + row * PERIOD_TIMES.length,
+    visibleDays: days, column: (right - left) / days, wallpaper: true,
+  };
+}
+
+export async function timetableWallpaperImage(plan: string, term: string, entries: ScheduleCourseEntry[],
+  blocks: GridBlock[], colors: Map<string, number>): Promise<Blob> {
+  const lastDay = blocks.reduce((day, block) => Math.max(day, block.day), 0);
+  return renderTimetable(plan, term, entries, blocks, colors, computeWallpaperLayout(lastDay));
+}
+
+function renderTimetable(plan: string, term: string, entries: ScheduleCourseEntry[],
+  blocks: GridBlock[], colors: Map<string, number>, layout: ReturnType<typeof computeWallpaperLayout>): Promise<Blob> {
+  const { width, height, margin, left, top, right, bottom, row, column, visibleDays, wallpaper } = layout;
   const canvas = document.createElement("canvas");
   canvas.width = width * 2;
   canvas.height = height * 2;
@@ -77,57 +102,67 @@ export async function timetableImage(plan: string, term: string, entries: Schedu
     ctx.font = `${weight} ${size}px ${font}`;
     ctx.fillText(fittedText(ctx, value, maxWidth), x, y);
   };
-  const courseTitle = (name: string, x: number, y: number, maxWidth: number, maxLines: number, ink: string) => {
-    ctx.font = `600 16px ${font}`;
+  const courseTitle = (name: string, x: number, y: number, maxWidth: number, maxLines: number, ink: string, size = 16, leading = 21) => {
+    ctx.font = `600 ${size}px ${font}`;
     let row = "";
     let lines = 1;
     for (const char of name) {
       if (row && ctx.measureText(row + char).width > maxWidth && lines < maxLines) {
-        label(row, x, y, 16, ink, 600, maxWidth);
+        label(row, x, y, size, ink, 600, maxWidth);
         row = "";
         lines++;
-        y += 21;
+        y += leading;
       }
       row += char;
     }
-    label(row, x, y, 16, ink, 600, maxWidth);
-    return y + 23;
+    label(row, x, y, size, ink, 600, maxWidth);
+    return y;
   };
   ctx.fillStyle = color("bg");
   ctx.fillRect(0, 0, width, height);
 
-  label(term ? term.replace("_", " 学年 · 第 ") + " 学期" : "周课表", 30, 37, 15, color("ink-2"));
-  label(plan, 28, 84, 37, color("ink"), 600, width - 60);
+  const semester = term ? term.replace("_", " 学年 · 第 ") + " 学期" : "周课表";
   const stats = imageStats(entries);
-  label(`已排 ${stats.credits} 学分     ·     已定 ${stats.pickedCount} 门     ·     本学期早八 ${stats.earlyMornings} 次（第 1–2 节）`,
-    30, 113, 16, color("ink-2"));
-  ctx.textAlign = "right";
-  label("实色 已选定     虚线 待选     红框 撞课", right, 113, 14, color("ink-3"));
-  ctx.textAlign = "left";
+  if (wallpaper) {
+    label(semester, margin, 303, 12, color("ink-2"));
+    label(plan, margin, 332, 22, color("ink"), 600, right - margin - 170);
+    ctx.textAlign = "right";
+    label(`已排 ${stats.credits} 学分 · ${stats.pickedCount} 门`, right, 331, 13, color("ink-2"), 500, 160);
+  } else {
+    label(semester, 30, 37, 15, color("ink-2"));
+    label(plan, 28, 84, 37, color("ink"), 600, width - 60);
+    label(`已排 ${stats.credits} 学分     ·     已定 ${stats.pickedCount} 门     ·     本学期早八 ${stats.earlyMornings} 次（第 1–2 节）`,
+      30, 113, 16, color("ink-2"));
+    ctx.textAlign = "right";
+    label("实色 已选定     虚线 待选     红框 撞课", right, 113, 14, color("ink-3"));
+  }
 
   ctx.fillStyle = color("surface");
-  roundedRect(28, top - 38, right - 28, bottom - top + 38, 12);
+  roundedRect(margin, top - 38, right - margin, bottom - top + 38, 12);
   ctx.fill();
   ctx.textAlign = "center";
-  for (const [i, day] of DAYS.entries()) {
+  for (const [i, day] of DAYS.slice(0, visibleDays).entries()) {
     const x = left + column * i;
-    label(day, x + column / 2, top - 14, 16, color("ink-2"), 600);
+    label(day, x + column / 2, top - 14, wallpaper ? 13 : 16, color("ink-2"), 600);
     line(x, top - 32, x, bottom, color("line"));
   }
   PERIOD_TIMES.forEach((time, i) => {
     const y = top + row * i;
     const divider = [4, 8, 10].includes(i);
-    line(28, y, right, y, color(divider ? "band" : "line"), divider ? 2 : 1);
-    label(`第 ${i + 1} 节`, 67, y + 30, 15, color("ink"), 600);
-    label(time, 67, y + 51, 13, color("ink-3"));
+    line(margin, y, right, y, color(divider ? "band" : "line"), divider ? 2 : 1);
+    const center = (margin + left) / 2;
+    label(wallpaper ? String(i + 1) : `第 ${i + 1} 节`, center, y + (wallpaper ? 21 : 30),
+      wallpaper ? 13 : 15, color("ink"), 600);
+    label(time, center, y + (wallpaper ? 36 : 51), wallpaper ? 10 : 13, color("ink-3"));
   });
   ctx.textAlign = "left";
-  for (let day = 1; day <= DAYS.length; day++) {
+  for (let day = 1; day <= visibleDays; day++) {
     for (const block of layoutDayBlocks(blocks.filter(b => b.day === day))) {
       const lane = column / block.colCount;
-      const x = left + (day - 1) * column + lane * block.colIndex + 3;
-      const y = top + (block.startPeriod - 1) * row + 3;
-      const w = Math.max(1, lane - 6), h = (block.endPeriod - block.startPeriod + 1) * row - 6;
+      const gap = wallpaper ? 2 : 3;
+      const x = left + (day - 1) * column + lane * block.colIndex + gap;
+      const y = top + (block.startPeriod - 1) * row + gap;
+      const w = Math.max(1, lane - gap * 2), h = (block.endPeriod - block.startPeriod + 1) * row - gap * 2;
       const palette = cardColors(style, colors.get(block.code) ?? 0, block.isPicked);
       ctx.save();
       roundedRect(x, y, w, h, Math.min(8, w / 2));
@@ -144,31 +179,57 @@ export async function timetableImage(plan: string, term: string, entries: Schedu
           line(x + offset, y + h, x + offset + h, y, color("bad-soft"), 4);
         }
       }
-      const inner = Math.max(0, w - 16);
-      const detailY = courseTitle(block.courseName, x + 8, y + 24, inner,
-        Math.min(3, Math.max(1, Math.floor((h - 40) / 21))), palette.text);
-      let inset = 8;
       const parity = parityBadge(block.weekMask);
-      if (parity && inner >= 36) {
-        ctx.fillStyle = palette.text;
-        ctx.globalAlpha = 0.16;
-        roundedRect(x + inset, detailY - 14, 34, 18, 5);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        label(parity + "周", x + inset + 5, detailY, 12, palette.text, 600);
-        inset += 39;
-      }
-      label(block.location || block.pickedTeacher || block.code, x + inset, detailY, 13,
-        palette.text, 400, w - inset - 6);
-      if (detailY + 22 < y + h && block.pickedTeacher && block.location) {
-        label(block.pickedTeacher, x + 8, detailY + 22, 13, palette.text, 400, inner);
+      const location = block.location || block.pickedTeacher || block.code;
+      if (wallpaper) {
+        // Reserve separate lines for parity and room even for a single period.
+        const pad = w < 45 ? 2 : 4;
+        const inner = w - 2 * pad;
+        const compact = h < 60 || inner < 46;
+        const size = compact ? 11 : 13;
+        const leading = compact ? 12 : 16;
+        const roomY = y + h - 5;
+        const titleHeight = roomY - y - (parity ? 27 : 13);
+        const lines = Math.min(3, Math.max(1, Math.floor(titleHeight / leading)));
+        courseTitle(block.courseName, x + pad, y + leading, inner, lines, palette.text, size, leading);
+        if (parity && inner >= 11) {
+          const pillWidth = Math.min(26, inner);
+          ctx.fillStyle = palette.text;
+          ctx.globalAlpha = 0.16;
+          roundedRect(x + pad, roomY - 24, pillWidth, 13, 4);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.textAlign = "center";
+          label(inner >= 22 ? parity + "周" : parity, x + pad + pillWidth / 2, roomY - 14, 10, palette.text, 600);
+          ctx.textAlign = "left";
+        }
+        label(location, x + pad, roomY, compact ? 10 : 11, palette.text, 400, inner);
+      } else {
+        const inner = Math.max(0, w - 16);
+        const detailY = courseTitle(block.courseName, x + 8, y + 24, inner,
+          Math.min(3, Math.max(1, Math.floor((h - 40) / 21))), palette.text) + 23;
+        let inset = 8;
+        if (parity && inner >= 36) {
+          ctx.fillStyle = palette.text;
+          ctx.globalAlpha = 0.16;
+          roundedRect(x + inset, detailY - 14, 34, 18, 5);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          label(parity + "周", x + inset + 5, detailY, 12, palette.text, 600);
+          inset += 39;
+        }
+        label(location, x + inset, detailY, 13,
+          palette.text, 400, w - inset - 6);
+        if (detailY + 22 < y + h && block.pickedTeacher && block.location) {
+          label(block.pickedTeacher, x + 8, detailY + 22, 13, palette.text, 400, inner);
+        }
       }
       ctx.restore();
     }
   }
   ctx.textAlign = "center";
   ctx.globalAlpha = 0.55;
-  label("源课 YuanKe · yuanke-4qi.pages.dev", width / 2, bottom + 41, 13, color("ink-3"));
+  label("源课 YuanKe · yuanke-app.xyz", width / 2, bottom + 41, 13, color("ink-3"));
   return new Promise((resolve, reject) => canvas.toBlob(blob => {
     if (blob) resolve(blob);
     else reject(new Error("图片暂时无法生成，请重试。"));

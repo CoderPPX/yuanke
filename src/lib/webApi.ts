@@ -1,11 +1,8 @@
-import { downloadBlob } from "@/lib/browserDownload";
-import { sanitizeFilenameBase } from "@/lib/filename";
+import { downloadBlob } from "./browserDownload.ts";
+import { sanitizeFilenameBase } from "./filename.ts";
 import type {
   TrialSnapshot, LotteryAuditState, RushPlanState, LotteryAuditOptions, LotteryAuditResult,
   AiChatPackResult,
-  AiChunkEvent,
-  AiConfigView,
-  AiProviderId,
   AiSummaryRecord,
   AppStatus,
   CacheStats,
@@ -27,7 +24,6 @@ import type {
   RawSyncPlan,
   SyncPlanInput,
   SyncPlanTarget,
-  SaveAiConfigInput,
   ScheduleCourseEntry,
   SearchCoursesResult,
   SearchTeachersResult,
@@ -35,8 +31,6 @@ import type {
   SyncSummary,
   TeacherCoursesPayload,
   TeacherInfo,
-  TestAiConnectionInput,
-  TestAiConnectionResult,
   TimeSlot,
   TrendPoint,
   UpdateCheckResult,
@@ -45,147 +39,43 @@ import type {
   WatchlistDetail,
   WatchlistSchedulePayload,
   WatchlistSummary,
-} from "@/types/ipc";
-import { parseCatalogRows, repairTeacherName } from "@/lib/catalogParser";
-import { previewExtractCourseCodes } from "@/lib/courseParser";
+} from "../types/ipc.ts";
+import { parseCatalogRows, repairTeacherName } from "./catalogParser.ts";
+import { previewExtractCourseCodes } from "./courseParser.ts";
 import {
   buildOccupancyBoard,
   lessonConflictsWithBoard,
   lessonConflictsWithSlots,
   matchLessonTeacher,
-} from "@/lib/scheduleEngine";
+} from "./scheduleEngine.ts";
 
-const LS_PREFIX = "yuanke_web_v1:";
-const LS_WATCHLISTS = `${LS_PREFIX}watchlists`;
-const LS_STARS = `${LS_PREFIX}stars`;
-const LS_PICKS = `${LS_PREFIX}picks`; // Record<watchlistId, Record<termId, Record<code, jxbId>>>
-const LS_AI_CFG = `${LS_PREFIX}ai_cfg`;
-const LS_WORKER_BASE = `${LS_PREFIX}worker_base`;
-const LEGACY_WORKER_BASE = ["https://yuanke-api.leolinjenny", "workers", "dev"].join(".");
-const LS_REVIEW_BASE = `${LS_PREFIX}review_base`;
-const LS_JCOURSE_KEY = `${LS_PREFIX}jcourse_key`;
-const LS_SYNCED_CODES = `${LS_PREFIX}synced_codes`; // Record<code, timestampMs>
+import { aiSample, aiSettings, createAiSummaries, loadAiConfig, sampleVersion, summaryKey } from "./web/ai.ts";
+import {
+  apiUrl, communityOrigin, createConnection, getWebWorkerBaseUrl,
+  hasWebJcourseKey, keyFingerprint, loadStoredJcourseKey, MISSING_JCOURSE_KEY_MSG,
+  requireWebJcourseKey, reviewApiUrl, serviceUrl,
+} from "./web/connection.ts";
+import type { StoredJcourseKey } from "./web/connection.ts";
+import {
+  LS_JCOURSE_KEY, LS_PREFIX, LS_SYNCED_CODES, STORE_AI, STORE_CATALOG, STORE_COURSES, STORE_PERSONAL, STORE_REVIEWS,
+} from "./web/constants.ts";
+import {
+  createStorage, newPlan, nowIso, subscribeCatalogChanges,
+} from "./web/storage.ts";
+import type { StoredWatchlist } from "./web/storage.ts";
 
-interface StoredJcourseKey {
-  key: string;
-  origin: string;
-  userId: number | null;
-  username: string | null;
-  role: string | null;
-  fingerprint: string;
-}
+export {
+  getWebReviewApiBaseUrl, getWebWorkerBaseUrl, hasWebJcourseKey, validateServiceBase,
+} from "./web/connection.ts";
 
-const MISSING_JCOURSE_KEY_MSG = "请先在偏好设置中填写你的选课社区 API Key。";
+const connection = createConnection();
+const { beginValidation, connectionChanged, renewCommunitySession } = connection;
+export const { onWebConnectionChange, setWebReviewApiBaseUrl, setWebWorkerBaseUrl } = connection;
 
-function serviceUrl(path: string) {
-  try {
-    const url = new URL(path, globalThis.location?.href ?? "https://same-origin.local");
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) throw new Error();
-    return url;
-  } catch {
-    throw new Error("服务地址无效，请填写完整的网址。");
-  }
-}
-
-export function validateServiceBase(base: string) {
-  if (!base.trim()) return;
-  const url = serviceUrl(base.trim());
-  if (url.search || !/^(https?:\/\/|\/(?!\/))/i.test(base.trim())) {
-    throw new Error("请填写服务网址，例如 https://example.com，也可以留空使用默认地址。");
-  }
-}
-
-function communityOrigin() {
-  try { return serviceUrl(reviewApiUrl("/api/jcourse/me")).origin; }
-  catch { return ""; } // Older installations can contain an invalid, editable address.
-}
-
-let communitySession = new AbortController();
-let validationAttempt = 0;
-const connectionListeners = new Set<() => void>();
-
-function connectionChanged() {
-  validationAttempt++;
-  communitySession.abort();
-  communitySession = new AbortController();
-  for (const notify of connectionListeners) notify();
-}
-
-export function onWebConnectionChange(notify: () => void) {
-  connectionListeners.add(notify);
-  const onStorage = (event: StorageEvent) => {
-    if (event.storageArea === localStorage && (event.key === null ||
-        [LS_JCOURSE_KEY, LS_WORKER_BASE, LS_REVIEW_BASE].includes(event.key))) connectionChanged();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    connectionListeners.delete(notify);
-    window.removeEventListener("storage", onStorage);
-  };
-}
-
-function keyFingerprint(rawKey: string): string {
-  const trimmed = rawKey.trim();
-  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}••••`;
-  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
-}
-
-function loadStoredJcourseKey(origin = communityOrigin()): StoredJcourseKey | null {
-  try {
-    const raw = localStorage.getItem(LS_JCOURSE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredJcourseKey>;
-    if (typeof parsed?.key !== "string" || !parsed.key.trim() || typeof parsed.origin !== "string") {
-      return null;
-    }
-    if (!origin || parsed.origin !== origin) return null;
-    return {
-      key: parsed.key.trim(),
-      origin: parsed.origin,
-      userId: typeof parsed.userId === "number" ? parsed.userId : null,
-      username: typeof parsed.username === "string" ? parsed.username : null,
-      role: typeof parsed.role === "string" ? parsed.role : null,
-      fingerprint: typeof parsed.fingerprint === "string" ? parsed.fingerprint : keyFingerprint(parsed.key),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function hasWebJcourseKey(): boolean {
-  return loadStoredJcourseKey() !== null;
-}
-
-function requireWebJcourseKey(): string {
-  const stored = loadStoredJcourseKey();
-  if (!stored) throw new Error(MISSING_JCOURSE_KEY_MSG);
-  return stored.key;
-}
-
-const IDB_NAME = "yuanke_web_cache_v1";
-const IDB_VERSION = 3;
-const STORE_PERSONAL = "personal";
-const STORE_CATALOG = "catalog_terms";
-const STORE_COURSES = "courses";
-const STORE_REVIEWS = "reviews";
-const STORE_AI = "ai_summaries";
-
-interface StoredWatchlist {
-  // v3 extends the v2 record in place. Missing fields represent empty state.
-  snapshot?: TrialSnapshot;
-  audit?: LotteryAuditState;
-  rushPlans?: Record<string, RushPlanState>;
-  syncId: string;
-  revision: number;
-  picks: Record<string, Record<string, string>>;
-  id: string;
-  name: string;
-  termId: string | null;
-  groupName: string;
-  codes: Array<{ code: string; note: string; addedAt: string }>;
-  createdAt: string;
-  updatedAt: string;
-}
+const storage = createStorage();
+const { summarizePack, onWebAiChunk } = createAiSummaries(storage, connection);
+export { onWebAiChunk };
+const { openIdb, transact, idbGet, idbGetAll } = storage;
 
 interface StoredCatalog {
   termId: string;
@@ -203,23 +93,7 @@ function currentCatalog(data?: StoredCatalog | null) {
   return data?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION && data.lessons.length > 0;
 }
 
-interface StoredAiProvider {
-  provider: AiProviderId;
-  label: string;
-  baseUrl: string;
-  model: string;
-  apiKey: string;
-  keyOrigin?: string;
-}
-
-interface StoredAiConfig {
-  activeProvider: AiProviderId;
-  aiPrivacyAccepted: boolean;
-  providers: Record<AiProviderId, StoredAiProvider>;
-}
-
 const syncListeners = new Set<(ev: SyncProgressEvent) => void>();
-const aiListeners = new Set<(ev: AiChunkEvent) => void>();
 const activeSyncs = new Map<string, AbortController>();
 const reviewsFresh = (timestamp?: string | null) =>
   !!timestamp && Date.now() - Date.parse(timestamp) < 7 * 24 * 3600 * 1000;
@@ -228,164 +102,6 @@ interface StoredReviews {
   reviews: ReviewItem[];
   trends: TrendPoint[];
   offeredSemesters?: string[];
-}
-
-export function getWebWorkerBaseUrl(): string {
-  const saved = localStorage.getItem(LS_WORKER_BASE);
-  if (saved?.replace(/\/+$/, "").toLowerCase() === LEGACY_WORKER_BASE) {
-    localStorage.removeItem(LS_WORKER_BASE);
-    return "";
-  }
-  if (saved?.trim()) return saved;
-  const envBase = (
-    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE
-  )?.trim();
-  if (envBase) return envBase.replace(/\/+$/, "");
-  return "";
-}
-
-export function setWebWorkerBaseUrl(url: string): void {
-  const previous = communityOrigin();
-  const cleaned = url.trim();
-  if (cleaned) localStorage.setItem(LS_WORKER_BASE, cleaned);
-  else localStorage.removeItem(LS_WORKER_BASE);
-  if (previous !== communityOrigin()) connectionChanged();
-}
-
-const DEFAULT_CN_REVIEW_ORIGINS = new Set([
-  "https://yuanke-4qi.pages.dev",
-  "https://yuanke-app.xyz",
-  "https://www.yuanke-app.xyz",
-]);
-const DEFAULT_CN_REVIEW_BASE = "https://api.yuanke-app.xyz";
-
-export function getWebReviewApiBaseUrl(): string {
-  const saved = localStorage.getItem(LS_REVIEW_BASE)?.trim();
-  if (saved) return saved.replace(/\/+$/, "");
-  const envBase = (
-    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_REVIEW_API_BASE
-  )?.trim();
-  if (envBase) return envBase.replace(/\/+$/, "");
-  if (typeof window !== "undefined" && DEFAULT_CN_REVIEW_ORIGINS.has(window.location.origin)) {
-    return DEFAULT_CN_REVIEW_BASE;
-  }
-  return "";
-}
-
-export function setWebReviewApiBaseUrl(url: string): void {
-  const previous = communityOrigin();
-  const cleaned = url.trim().replace(/\/+$/, "");
-  if (cleaned) {
-    validateServiceBase(cleaned);
-    const target = serviceUrl(cleaned);
-    if (!/^https?:\/\//i.test(cleaned) ||
-        (target.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(target.hostname))) {
-      throw new Error("课评服务地址必须使用 HTTPS，仅允许本机使用 HTTP。");
-    }
-    localStorage.setItem(LS_REVIEW_BASE, cleaned);
-  } else localStorage.removeItem(LS_REVIEW_BASE);
-  if (previous !== communityOrigin()) connectionChanged();
-}
-
-function joinApiPath(base: string, path: string): string {
-  const root = base.trim().replace(/\/+$/, "");
-  return root + (root.endsWith("/api") && path.startsWith("/api/") ? path.slice(4) : path);
-}
-
-function apiUrl(path: string): string {
-  return joinApiPath(getWebWorkerBaseUrl(), path);
-}
-
-function reviewApiUrl(path: string): string {
-  const base = getWebReviewApiBaseUrl() || getWebWorkerBaseUrl();
-  return joinApiPath(base, path);
-}
-
-// ---------- IndexedDB helper ----------
-
-let dbPromise: Promise<IDBDatabase> | null = null;
-
-function openIdb(): Promise<IDBDatabase> {
-  if (!dbPromise) {
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_PERSONAL)) {
-          const personal = db.createObjectStore(STORE_PERSONAL);
-          try {
-            personal.put(migratePlans(), "plans");
-            const stars = JSON.parse(localStorage.getItem(LS_STARS) ?? "[]");
-            if (!Array.isArray(stars)) throw new Error();
-            personal.put(new Set(stars), "stars");
-          } catch {
-            req.transaction!.abort();
-            return;
-          }
-        }
-        if (!db.objectStoreNames.contains(STORE_CATALOG)) db.createObjectStore(STORE_CATALOG);
-        if (!db.objectStoreNames.contains(STORE_COURSES)) db.createObjectStore(STORE_COURSES);
-        if (!db.objectStoreNames.contains(STORE_REVIEWS)) db.createObjectStore(STORE_REVIEWS);
-        if (!db.objectStoreNames.contains(STORE_AI)) db.createObjectStore(STORE_AI);
-      };
-      let blocked = false;
-      req.onblocked = () => {
-        blocked = true;
-        dbPromise = null;
-        reject(new Error("请关闭其他打开的源课网页，然后刷新此页以继续读取选课数据。"));
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        if (blocked) { db.close(); return; }
-        db.onversionchange = () => { db.close(); dbPromise = null; };
-        resolve(db);
-      };
-      req.onerror = () => {
-        if (!blocked) dbPromise = null;
-        reject(new Error("无法读取这台设备保存的选课数据，请重新打开网页后再试。"));
-      };
-    });
-  }
-  return dbPromise;
-}
-
-async function transact<T>(stores: string | string[], mode: IDBTransactionMode,
-  start: (tx: IDBTransaction) => () => T): Promise<T> {
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(stores, mode);
-    tx.onabort = () => reject(new Error(tx.error?.name === "QuotaExceededError"
-      ? "本机存储空间不足，请在偏好设置中清理课程缓存后重试。" : "未能完成本次读写，请稍后再试。"));
-    try {
-      const result = start(tx);
-      tx.oncomplete = () => resolve(result());
-    } catch (error) {
-      tx.abort();
-      reject(error);
-    }
-  });
-}
-
-function idbGet<T>(store: string, key: string | number): Promise<T | null> {
-  return transact(store, "readonly", tx => {
-    const req = tx.objectStore(store).get(key);
-    return () => (req.result as T) ?? null;
-  });
-}
-
-function idbPut<T>(store: string, key: string | number, value: T): Promise<void> {
-  return transact(store, "readwrite", tx => {
-    tx.objectStore(store).put(value, key);
-    return () => {};
-  });
-}
-
-function idbGetAll<T>(store: string): Promise<T[]> {
-  return transact(store, "readonly", tx => {
-    const req = tx.objectStore(store).getAll();
-    return () => req.result as T[];
-  });
 }
 
 function cachedSample(id: number) {
@@ -400,32 +116,6 @@ function cachedSample(id: number) {
 }
 
 // ---------- Local state helpers ----------
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
-function newPlan(name: string): StoredWatchlist {
-  const id = crypto.randomUUID?.() ?? `plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return {
-    id, syncId: id, revision: 0, name, termId: "", groupName: "", codes: [], picks: {},
-    createdAt: nowIso(), updatedAt: nowIso(),
-  };
-}
-
-function migratePlans(): StoredWatchlist[] {
-  const plans: StoredWatchlist[] = JSON.parse(localStorage.getItem(LS_WATCHLISTS) ?? "[]");
-  const picks = JSON.parse(localStorage.getItem(LS_PICKS) ?? "{}");
-  if (!Array.isArray(plans) || !picks || typeof picks !== "object" || Array.isArray(picks)) throw new Error();
-  if (!plans.length) return [newPlan("我的选课方案")];
-  return plans.map(plan => ({
-    ...plan,
-    // Early versions gave every browser's first plan the same local id.
-    syncId: plan.id === "default-plan" ? newPlan(plan.name).id : plan.id,
-    revision: 0,
-    picks: picks[plan.id] ?? {},
-  }));
-}
 
 async function readPersonal<T>(key: string): Promise<T> {
   const value = await idbGet<T>(STORE_PERSONAL, key);
@@ -527,81 +217,6 @@ function addCodes(plan: StoredWatchlist, codes: string[]) {
       plan.codes.push({ code, note: "", addedAt: nowIso() });
     }
   }
-}
-
-function defaultAiConfig(): StoredAiConfig {
-  return {
-    activeProvider: "deepseek",
-    aiPrivacyAccepted: false,
-    providers: {
-      deepseek: {
-        provider: "deepseek",
-        label: "DeepSeek",
-        baseUrl: "https://api.deepseek.com",
-        model: "deepseek-chat",
-        apiKey: "",
-      },
-      gemini: {
-        provider: "gemini",
-        label: "Gemini",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-        model: "gemini-2.5-flash",
-        apiKey: "",
-      },
-      custom: {
-        provider: "custom",
-        label: "自定义接口",
-        baseUrl: "",
-        model: "",
-        apiKey: "",
-      },
-    },
-  };
-}
-
-function loadAiConfig(): StoredAiConfig {
-  try {
-    const raw = localStorage.getItem(LS_AI_CFG);
-    if (!raw) return defaultAiConfig();
-    const parsed = JSON.parse(raw) as Partial<StoredAiConfig>;
-    const def = defaultAiConfig();
-    return {
-      activeProvider: parsed.activeProvider ?? def.activeProvider,
-      aiPrivacyAccepted: !!parsed.aiPrivacyAccepted,
-      providers: {
-        deepseek: { ...def.providers.deepseek, ...(parsed.providers?.deepseek ?? {}) },
-        gemini: { ...def.providers.gemini, ...(parsed.providers?.gemini ?? {}) },
-        custom: { ...def.providers.custom, ...(parsed.providers?.custom ?? {}) },
-      },
-    };
-  } catch {
-    return defaultAiConfig();
-  }
-}
-
-function saveAiConfigStore(cfg: StoredAiConfig): void {
-  localStorage.setItem(LS_AI_CFG, JSON.stringify(cfg));
-}
-
-function toAiConfigView(cfg: StoredAiConfig): AiConfigView {
-  return {
-    activeProvider: cfg.activeProvider,
-    aiPrivacyAccepted: cfg.aiPrivacyAccepted,
-    providers: (["deepseek", "gemini", "custom"] as AiProviderId[]).map((pid) => {
-      const p = cfg.providers[pid];
-      return {
-        provider: pid,
-        label: p.label,
-        baseUrl: p.baseUrl,
-        model: p.model,
-        keyStatus: {
-          configured: !!p.apiKey.trim(),
-          fingerprint: p.apiKey.trim() ? `••••${p.apiKey.trim().slice(-4)}` : null,
-          storageBackend: p.apiKey.trim() ? "file_0600" : "none",
-        },
-      };
-    }),
-  };
 }
 
 // ---------- Course+ & jCourse API Normalization ----------
@@ -712,34 +327,6 @@ function computeTrends(reviews: ReviewItem[]): TrendPoint[] {
     }));
 }
 
-function parseSafeAiBaseUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new Error("AI 接口地址格式无效");
-  }
-  const isLocal =
-    parsed.hostname === "localhost" ||
-    parsed.hostname === "127.0.0.1" ||
-    parsed.hostname === "[::1]";
-  if (parsed.protocol !== "https:" && !(isLocal && parsed.protocol === "http:")) {
-    throw new Error("远程 AI 接口地址必须使用 HTTPS");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("AI 接口地址不能包含账号密码");
-  }
-  return parsed;
-}
-
-function aiEndpoint(raw: string): URL {
-  const url = parseSafeAiBaseUrl(raw);
-  if (url.search || url.hash) throw new Error("AI 服务地址不能包含查询参数或页面锚点。");
-  const path = url.pathname.replace(/\/+$/, "");
-  url.pathname = path.endsWith("/chat/completions") ? path : `${path}/chat/completions`;
-  return url;
-}
-
 class JsonResponseError extends Error {
   status: number;
   contentType: string;
@@ -815,7 +402,7 @@ async function fetchJcourseJson<T>(
   const key = (overrideKey?.key ?? loadStoredJcourseKey(target.origin)?.key)?.trim();
   if (!key) throw new Error(MISSING_JCOURSE_KEY_MSG);
   if ([...target.searchParams.values()].some(value => value.includes(key))) throw new Error("请勿在地址或搜索内容中填写个人 Key。");
-  const session = communitySession.signal;
+  const session = connection.session.signal;
   signal?.throwIfAborted();
   session.throwIfAborted();
 
@@ -1263,7 +850,7 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
     };
     return () => saved;
   });
-  catalogMemCache.set(termId, indexCatalog(savedCatalog, dbPromise));
+  catalogMemCache.set(termId, indexCatalog(savedCatalog, storage.dbPromise));
   notifyCatalogChange();
   return savedCatalog;
 }
@@ -1284,27 +871,12 @@ interface IndexedCatalog {
 }
 
 const catalogMemCache = new Map<string, IndexedCatalog>();
-const catalogEvent = LS_PREFIX + "catalog_changed";
-let channel: BroadcastChannel | undefined;
-if (typeof window !== "undefined") {
-  try {
-    channel = new BroadcastChannel(catalogEvent);
-    channel.onmessage = () => catalogMemCache.clear();
-  } catch { /* Use storage events when BroadcastChannel is unavailable. */ }
-  window.addEventListener?.("storage", event => {
-    if (event.key === catalogEvent || event.key === null) catalogMemCache.clear();
-  });
-}
-
-function notifyCatalogChange() {
-  channel?.postMessage(null);
-  try { localStorage.setItem(catalogEvent, String(Math.random())); } catch { /* Storage may be full. */ }
-}
+const notifyCatalogChange = subscribeCatalogChanges(() => catalogMemCache.clear());
 
 async function refreshCatalogMemory(termId: string) {
   const latest = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
   if (!latest) throw new Error("目录已清除，请重新同步。");
-  catalogMemCache.set(termId, indexCatalog(latest, dbPromise));
+  catalogMemCache.set(termId, indexCatalog(latest, storage.dbPromise));
   return latest;
 }
 
@@ -1373,7 +945,7 @@ function indexCatalog(catalog: StoredCatalog, db: Promise<IDBDatabase> | null): 
 
 async function getIndexedCatalog(termId: string): Promise<IndexedCatalog | null> {
   const mem = catalogMemCache.get(termId);
-  if (mem && mem.db === dbPromise && currentCatalog(mem.catalog)) {
+  if (mem && mem.db === storage.dbPromise && currentCatalog(mem.catalog)) {
     return mem;
   }
   const cached = await getCachedCatalog(termId);
@@ -1381,20 +953,20 @@ async function getIndexedCatalog(termId: string): Promise<IndexedCatalog | null>
     catalogMemCache.delete(termId);
     return null;
   }
-  const indexed = indexCatalog(cached, dbPromise);
+  const indexed = indexCatalog(cached, storage.dbPromise);
   catalogMemCache.set(termId, indexed);
   return indexed;
 }
 
 async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
   const mem = catalogMemCache.get(termId);
-  if (mem && mem.db === dbPromise && currentCatalog(mem.catalog)) {
+  if (mem && mem.db === storage.dbPromise && currentCatalog(mem.catalog)) {
     return mem.catalog;
   }
   const cached = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
   if (!cached?.rawRows || currentCatalog(cached)) {
     if (cached && currentCatalog(cached)) {
-      catalogMemCache.set(termId, indexCatalog(cached, dbPromise));
+      catalogMemCache.set(termId, indexCatalog(cached, storage.dbPromise));
     }
     return cached;
   }
@@ -1428,7 +1000,7 @@ export const webApi = {
   },
 
   async saveJcourseKey(apiKey: string, signal?: AbortSignal): Promise<VerifyKeyResult> {
-    const attempt = ++validationAttempt;
+    const attempt = beginValidation();
     const origin = communityOrigin();
     const previousKey = localStorage.getItem(LS_JCOURSE_KEY);
     const trimmed = apiKey.trim();
@@ -1455,7 +1027,7 @@ export const webApi = {
         timeoutMs: 18000,
         timeoutMessage: "连接超时，当前网络较慢或服务繁忙，请稍后重试（这不代表访问码无效）。",
       });
-      if (signal?.aborted || attempt !== validationAttempt || origin !== communityOrigin() ||
+      if (signal?.aborted || attempt !== connection.validationAttempt || origin !== communityOrigin() ||
           previousKey !== localStorage.getItem(LS_JCOURSE_KEY)) {
         throw new Error("连接设置已更改，请重新验证。");
       }
@@ -1470,13 +1042,13 @@ export const webApi = {
       };
       const changed = current?.key !== trimmed || current.userId !== saved.userId;
       if (changed) {
-        communitySession.abort();
+        connection.session.abort();
         try {
           await clearCommunityData();
-          if (signal?.aborted || attempt !== validationAttempt || origin !== communityOrigin() ||
+          if (signal?.aborted || attempt !== connection.validationAttempt || origin !== communityOrigin() ||
               previousKey !== localStorage.getItem(LS_JCOURSE_KEY)) throw new Error("连接设置已更改，请重新验证。");
         } finally {
-          if (communitySession.signal.aborted) communitySession = new AbortController();
+          if (connection.session.signal.aborted) renewCommunitySession();
         }
       }
       localStorage.setItem(LS_JCOURSE_KEY, JSON.stringify(saved));
@@ -1495,7 +1067,7 @@ export const webApi = {
       };
     } catch (error) {
       if (error instanceof JsonResponseError && error.status === 401 && current?.key === trimmed &&
-          previousKey === localStorage.getItem(LS_JCOURSE_KEY) && attempt === validationAttempt) {
+          previousKey === localStorage.getItem(LS_JCOURSE_KEY) && attempt === connection.validationAttempt) {
         await this.deleteJcourseKey();
       }
       const remaining = loadStoredJcourseKey();
@@ -1540,41 +1112,7 @@ export const webApi = {
     await clearCommunityData();
   },
 
-  async getAiConfig(): Promise<AiConfigView> {
-    return toAiConfigView(loadAiConfig());
-  },
-
-  async saveAiConfig(config: SaveAiConfigInput): Promise<AiConfigView> {
-    const cur = loadAiConfig();
-    const trimmedUrl = config.baseUrl.trim();
-    const origin = trimmedUrl ? aiEndpoint(trimmedUrl).origin : "";
-    cur.activeProvider = config.activeProvider;
-    if (config.aiPrivacyAccepted != null) {
-      cur.aiPrivacyAccepted = config.aiPrivacyAccepted;
-    }
-    const target = cur.providers[config.provider];
-    target.baseUrl = trimmedUrl;
-    target.model = config.model.trim();
-    const newKey = config.apiKey?.trim();
-    if (newKey) {
-      if (!origin) throw new Error("请先填写 AI 服务地址，再保存密钥。");
-      target.apiKey = newKey;
-      target.keyOrigin = origin;
-    } else if (!origin || target.keyOrigin !== origin) {
-      target.apiKey = "";
-      delete target.keyOrigin;
-    }
-    saveAiConfigStore(cur);
-    return toAiConfigView(cur);
-  },
-
-  async deleteAiKey(provider: AiProviderId): Promise<AiConfigView> {
-    const cur = loadAiConfig();
-    cur.providers[provider].apiKey = "";
-    delete cur.providers[provider].keyOrigin;
-    saveAiConfigStore(cur);
-    return toAiConfigView(cur);
-  },
+  ...aiSettings,
 
   async getCacheStats(): Promise<CacheStats> {
     const courses = await idbGetAll<CourseItem>(STORE_COURSES);
@@ -1593,8 +1131,8 @@ export const webApi = {
 
   async clearCache(scope: "reviews" | "ai" | "all"): Promise<CacheStats> {
     if (scope !== "ai") {
-      communitySession.abort();
-      communitySession = new AbortController();
+      connection.session.abort();
+      renewCommunitySession();
     }
     if (scope === "all") {
       for (const pending of [pendingIndexes, pendingCatalogs]) {
@@ -1873,7 +1411,7 @@ export const webApi = {
     };
     const jobId = crypto.randomUUID();
     const job = new AbortController();
-    const signal = AbortSignal.any([communitySession.signal, job.signal, ...(caller ? [caller] : [])]);
+    const signal = AbortSignal.any([connection.session.signal, job.signal, ...(caller ? [caller] : [])]);
     if (!background) activeSyncs.set(jobId, job);
     const dayMs = 24 * 3600 * 1000;
 
@@ -2010,7 +1548,7 @@ export const webApi = {
     requireWebJcourseKey();
     const jobId = crypto.randomUUID();
     const job = new AbortController();
-    const signal = AbortSignal.any([communitySession.signal, job.signal, ...(caller ? [caller] : [])]);
+    const signal = AbortSignal.any([connection.session.signal, job.signal, ...(caller ? [caller] : [])]);
     activeSyncs.set(jobId, job);
     let processed = 0;
     let skippedCached = 0;
@@ -2082,7 +1620,7 @@ export const webApi = {
 
   async getCourseDetail(courseId: number, forceRefresh = false, signal?: AbortSignal, requireReviews = false): Promise<CourseDetailPayload> {
     requireWebJcourseKey();
-    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
+    signal = signal ? AbortSignal.any([connection.session.signal, signal]) : connection.session.signal;
     const stars = await loadStars();
     const cached = await cachedSample(courseId);
     let course = cached.course;
@@ -2184,7 +1722,7 @@ export const webApi = {
     page?: number | null;
     pageSize?: number | null;
   }, signal?: AbortSignal): Promise<SearchCoursesResult> {
-    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
+    signal = signal ? AbortSignal.any([connection.session.signal, signal]) : connection.session.signal;
     const qs = new URLSearchParams();
     if (params.query.trim()) qs.set("q", params.query.trim());
     if (params.department) qs.set("department", params.department);
@@ -2244,7 +1782,7 @@ export const webApi = {
   },
 
   async getTeacherCourses(teacherId: number, signal?: AbortSignal): Promise<TeacherCoursesPayload> {
-    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
+    signal = signal ? AbortSignal.any([connection.session.signal, signal]) : connection.session.signal;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const raw = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}`, signal);
     const stars = await loadStars();
@@ -2274,7 +1812,7 @@ export const webApi = {
     ensureReviews: boolean;
   }, signal?: AbortSignal, versions: string[] = []): Promise<AiChatPackResult> {
     requireWebJcourseKey();
-    signal = signal ? AbortSignal.any([signal, communitySession.signal]) : communitySession.signal;
+    signal = signal ? AbortSignal.any([signal, connection.session.signal]) : connection.session.signal;
     let courseCount = 0;
     const lines: string[] = [];
     const missing: number[] = [];
@@ -2808,7 +2346,7 @@ export const webApi = {
   },
 
   async loadStarredSummary(id: number, caller: AbortSignal): Promise<CourseItem> {
-    const signal = AbortSignal.any([caller, communitySession.signal]);
+    const signal = AbortSignal.any([caller, connection.session.signal]);
     const raw = await fetchJcourseJson<CourseItem>(`/api/jcourse/course/${id}`, signal);
     if (raw?.id !== id || !raw.code) throw new Error("暂时无法读取这门星标课程。");
     const [course] = await storeCourseSummaries([raw], await loadStars(), signal);
@@ -2832,57 +2370,6 @@ export const webApi = {
     });
   },
 
-  async testAiConnection(input: TestAiConnectionInput, signal?: AbortSignal): Promise<TestAiConnectionResult> {
-    const cfg = loadAiConfig();
-    const stored = cfg.providers[input.provider];
-    let url: URL;
-    try {
-      url = aiEndpoint(input.baseUrl);
-    } catch (e) {
-      return { ok: false, latencyMs: 0, message: e instanceof Error ? e.message : "接口地址无效" };
-    }
-    const canReuseStored =
-      stored?.keyOrigin === url.origin;
-    const apiKey = (input.apiKey?.trim() || (canReuseStored ? stored.apiKey : "")).trim();
-    if (!apiKey) {
-      return {
-        ok: false,
-        latencyMs: 0,
-        message: stored?.apiKey
-          ? "修改服务地址后需重新填写 API Key"
-          : "请先填写 API Key",
-      };
-    }
-    const t0 = Date.now();
-    try {
-      const res = await fetch(url, {
-        signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
-        redirect: "error",
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: input.model,
-          messages: [{ role: "user", content: "Reply OK" }],
-          max_tokens: 8,
-        }),
-      });
-      const ms = Date.now() - t0;
-      if (!res.ok) {
-        return { ok: false, latencyMs: ms, message: `接口返回 ${res.status}` };
-      }
-      return { ok: true, latencyMs: ms, message: "连接成功" };
-    } catch {
-      return {
-        ok: false,
-        latencyMs: Date.now() - t0,
-        message: "浏览器直连失败（该接口可能不支持跨域，推荐使用免配置的网页 AI 对比包）",
-      };
-    }
-  },
-
   async checkForUpdates(): Promise<UpdateCheckResult> {
     return {
       currentVersion: "0.4.0",
@@ -2896,104 +2383,7 @@ export const webApi = {
   },
 };
 
-function aiSample(reviews: ReviewItem[]) {
-  return reviews.filter(review => review.content.trim()).slice(0, 12);
-}
-
-function sampleVersion(course: CourseItem, reviews: ReviewItem[]): string {
-  return JSON.stringify([course.id, course.code, course.name, course.mainTeacher?.name, course.rating,
-    course.reviewsFetchedAt, aiSample(reviews)]);
-}
-
-async function summaryKey(scope: string, versions: string[], cfg: StoredAiConfig) {
-  const provider = cfg.providers[cfg.activeProvider];
-  const input = JSON.stringify([scope, provider.provider, provider.baseUrl, provider.model, versions]);
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-  return scope + ":" + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function summarizePack(scope: string, versions: string[], pack: AiChatPackResult, requestId: string, force: boolean, signal?: AbortSignal) {
-  const session = communitySession.signal;
-  const owner = loadStoredJcourseKey()?.key;
-  if (!pack.reviewCount) throw new Error("这些课程还没有可供总结的评价。");
-  const cfg = loadAiConfig();
-  const key = await summaryKey(scope, versions, cfg);
-  if (!force) {
-    const cached = await idbGet<AiSummaryRecord>(STORE_AI, key);
-    if (cached) return { ...cached, fromCache: true };
-  }
-  const rec = await runBrowserOpenAiStream(requestId, key, pack.markdown, pack.reviewCount, cfg, signal);
-  session.throwIfAborted();
-  if (!owner || owner !== loadStoredJcourseKey()?.key) throw new Error("连接设置已更改，请重新生成。");
-  await idbPut(STORE_AI, key, rec);
-  return rec;
-}
-
-async function runBrowserOpenAiStream(
-  requestId: string,
-  cacheKey: string,
-  prompt: string,
-  sampleCount: number,
-  cfg: StoredAiConfig, signal?: AbortSignal
-): Promise<AiSummaryRecord> {
-  if (!cfg.aiPrivacyAccepted) {
-    throw new Error("请先在「偏好设置 → AI 评价分析」中勾选允许将公开评价发送至 AI 服务商。");
-  }
-  const provider = cfg.providers[cfg.activeProvider];
-  if (!provider?.apiKey.trim()) {
-    throw new Error("未配置内置 AI 密钥，建议直接使用免费的「复制并打开 DeepSeek / 豆包」。");
-  }
-  const url = aiEndpoint(provider.baseUrl);
-  if (provider.keyOrigin !== url.origin) {
-    throw new Error("请在偏好设置中重新填写密钥，以确认使用该密钥的 AI 服务地址。");
-  }
-  const res = await fetch(url, {
-    signal: AbortSignal.any([AbortSignal.timeout(60000), communitySession.signal, ...(signal ? [signal] : [])]),
-    redirect: "error",
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${provider.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: provider.model,
-      stream: false,
-      messages: [
-        {
-          role: "system",
-          content: "你是上海交通大学选课分析助手，请客观精炼地归纳课程真实评价，提醒仅供参考。",
-        },
-        { role: "user", content: prompt },
-      ],
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`AI 服务返回错误 (${res.status})`);
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const data = (await res.json()) as any;
-  const message = data?.choices?.[0]?.message?.content;
-  if (data?.error || typeof message !== "string" || !message.trim()) throw new Error("AI 服务未返回有效内容。");
-  const content = message.trim();
-  aiListeners.forEach((cb) => cb({ requestId, delta: content, done: true, error: null }));
-  return {
-    cacheKey,
-    scopeKey: cacheKey,
-    provider: provider.provider,
-    model: provider.model,
-    sampleCount,
-    content,
-    createdAt: nowIso(),
-    fromCache: false,
-  };
-}
-
 export function onWebSyncProgress(cb: (ev: SyncProgressEvent) => void): () => void {
   syncListeners.add(cb);
   return () => syncListeners.delete(cb);
-}
-
-export function onWebAiChunk(cb: (ev: AiChunkEvent) => void): () => void {
-  aiListeners.add(cb);
-  return () => aiListeners.delete(cb);
 }

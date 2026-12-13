@@ -10,10 +10,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { applyParsedAuditToDraft, parseLotteryAuditText } from "@/lib/trialAuditParser";
 import { api } from "@/lib/tauri";
 import { buildDisambiguatedPlanLabels } from "@/lib/timetable";
 import { extractErrorMessage } from "@/lib/utils";
 import type {
+  CatalogLesson,
+  TrialSnapshot,
   LotteryAuditState,
   LotteryAuditStatus,
   WatchlistSchedulePayload,
@@ -27,6 +30,73 @@ const STATUS_OPTIONS: Array<{ id: LotteryAuditStatus; label: string; tone: "neut
   { id: "switched", label: "换了班", tone: "warn" },
   { id: "dropped", label: "未选中", tone: "bad" },
 ];
+
+function QuickAudit({
+  snapshot, lessons, draft, disabled, onFill,
+}: {
+  snapshot: TrialSnapshot;
+  lessons: CatalogLesson[];
+  draft: LotteryAuditState;
+  disabled: boolean;
+  onFill: (draft: LotteryAuditState) => void;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+  const [text, setText] = React.useState("");
+  const [dropMissing, setDropMissing] = React.useState(false);
+  const parsed = React.useMemo(() => parseLotteryAuditText(text, snapshot, lessons), [text, snapshot, lessons]);
+  const { matchedCodes, switchedItems, extraCodes, missingCodes } = parsed;
+  const bare = matchedCodes.filter(item => !item.exactClass).map(item => item.code);
+  const recognized = matchedCodes.length + switchedItems.length + extraCodes.length;
+
+  return (
+    <div className="space-y-2 text-xs">
+      <Button size="sm" variant="outline" aria-expanded={expanded} onClick={() => {
+        setExpanded(!expanded);
+        setDropMissing(false);
+      }}>
+        从粘贴文本快速识别
+      </Button>
+      {expanded && (
+        <div className="space-y-2 rounded-xl border border-border bg-surface-subtle/50 p-3">
+          <textarea
+            rows={3}
+            className="block w-full resize-y rounded-lg border border-border bg-surface p-2 text-foreground"
+            aria-label="已选课号或教学班名称"
+            placeholder="直接粘贴教务系统里的已选课号或教学班名称，如 (2026-2027-1)-CS0501-03 或 CS0501"
+            value={text}
+            onChange={e => {
+              setText(e.target.value);
+              setDropMissing(false);
+            }}
+          />
+          <p role="status">
+            匹配 {matchedCodes.length} 门 / 换班 {switchedItems.length} 门 / 新增 {extraCodes.length} 门 / 文本未提及 {missingCodes.length} 门
+          </p>
+          {parsed.unresolvedCodes && (
+            <p className="text-warn">无法确定班次，请手动核对：{parsed.unresolvedCodes.join("、")}</p>
+          )}
+          {bare.length > 0 && <p className="text-warn">仅匹配课号，请核对班次：{bare.join("、")}</p>}
+          {extraCodes.length > 0 && <p className="text-secondary">新增课号：{extraCodes.join("、")}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" className="accent-accent" checked={dropMissing}
+                onChange={e => setDropMissing(e.target.checked)} />
+              把文本中未出现的课标为「落选」
+            </label>
+            <Button size="sm" disabled={disabled || !recognized} onClick={() => {
+              onFill(applyParsedAuditToDraft(draft, parsed, { markMissingAsDropped: dropMissing }));
+              setExpanded(false);
+              setDropMissing(false);
+              setText("");
+            }}>
+              填入下方核对列表
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function computePlanMetrics(schedule: WatchlistSchedulePayload) {
   let pickedCount = 0;
@@ -161,6 +231,11 @@ export function TrialAuditModal({
     },
     enabled: open && Boolean(snapshotQuery.data?.termId) && missingSnapshotCodes.length > 0,
   });
+
+  const auditLessons = React.useMemo(() => [
+    ...(schedule?.entries.flatMap(entry => entry.offeredClasses.map(item => item.lesson)) ?? []),
+    ...Object.values(removedLessonsQuery.data ?? {}).flat(),
+  ], [schedule, removedLessonsQuery.data]);
 
   const sameTermPlans = React.useMemo(
     () =>
@@ -495,6 +570,21 @@ export function TrialAuditModal({
                     </Button>
                   </div>
                 </div>
+
+                {draftAudit && (
+                  <QuickAudit
+                    key={snapshot.savedAt}
+                    snapshot={snapshot}
+                    lessons={auditLessons}
+                    draft={draftAudit}
+                    disabled={busy || !auditLoaded || removedLessonsQuery.isFetching}
+                    onFill={draft => {
+                      draftDirtyRef.current = true;
+                      setDraftAudit(draft);
+                      setMessage({ ok: true, text: "已填入核对列表，请逐门确认后再保存。" });
+                    }}
+                  />
+                )}
 
                 {/* Per-course audit rows */}
                 <div className="divide-y divide-border rounded-xl border border-border bg-surface">

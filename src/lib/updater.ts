@@ -1,5 +1,5 @@
 import type { Update } from "@tauri-apps/plugin-updater";
-import type { UpdateCheckResult } from "@/types/ipc";
+import type { UpdateCheckResult } from "../types/ipc.ts";
 
 export const downloadPage = "https://github.com/onlielll/yuanke/releases/latest";
 const ignoredKey = "yuanke_ignored_update_v1";

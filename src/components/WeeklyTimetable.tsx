@@ -74,6 +74,7 @@ interface HoveredOptionTarget {
 }
 
 export const WeeklyTimetable = React.memo(function WeeklyTimetable({
+  onInspectorOpenChange,
   schedule,
   hasJcourseKey = false,
   loadingRatingCode = null,
@@ -95,6 +96,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   onRemoveCode,
   onRemoveCodes,
 }: {
+  onInspectorOpenChange?: (open: boolean) => void;
   schedule: WatchlistSchedulePayload;
   hasJcourseKey?: boolean;
   loadingRatingCode?: string | null;
@@ -308,6 +310,12 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   };
 
   const hasInspector = Boolean(activeEntry || activeStack || guideActive);
+  const desktopInspectorOpen = hasInspector && !compact;
+  React.useLayoutEffect(() => {
+    onInspectorOpenChange?.(desktopInspectorOpen);
+    return () => onInspectorOpenChange?.(false);
+  }, [desktopInspectorOpen, onInspectorOpenChange]);
+
   const closeInspector = () => {
     setActiveCode(null);
     setActiveStackId(null);
@@ -440,8 +448,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       {/* Main Split: Weekly Grid / Mobile Day View + Inspector */}
       <div
         className={cn(
-          "grid gap-4 items-start",
-          hasInspector && !compact ? "grid-cols-[minmax(0,1fr)_320px]" : "grid-cols-1"
+          "grid items-start overflow-x-clip transition-[grid-template-columns,column-gap] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          desktopInspectorOpen ? "grid-cols-[minmax(0,1fr)_320px] gap-x-4" : "grid-cols-[minmax(0,1fr)_0px] gap-x-0"
         )}
       >
         {/* Timetable Card */}
@@ -750,13 +758,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
 
           <div className={cn("overflow-x-auto overflow-y-hidden", mobileViewMode === "day" && "hidden md:block")}>
             <div
-              style={{
-                minWidth: `${
-                  hasInspector && !compact
-                    ? Math.max(580, visibleDays * 116)
-                    : Math.max(760, visibleDays * 145)
-                }px`,
-              }}
+              className="max-lg:min-w-[var(--week-width)]"
+              style={{ "--week-width": `${Math.max(760, visibleDays * 145)}px` } as React.CSSProperties}
             >
               {/* Day headers */}
               <div
@@ -1255,7 +1258,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
 
         {/* Desktop Right-Side Panel (!compact — gated identically to mobile sheet to avoid DPI mismatch) */}
         {!compact && activeEntry && (
-          <div className="sticky top-14 self-start view-enter">
+          <div className="sticky top-14 w-[320px] self-start view-enter">
             <CourseSlotInspector
               entry={activeEntry}
               hasJcourseKey={hasJcourseKey}
@@ -1295,7 +1298,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
         )}
 
         {!compact && !activeEntry && activeStack && (
-          <div className="sticky top-14 self-start view-enter">
+          <div className="sticky top-14 w-[320px] self-start view-enter">
             <ConflictStackInspector
               stack={activeStack}
               colors={colors}
@@ -1309,7 +1312,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
         )}
 
         {!compact && guideActive && (
-          <div className="sticky top-14 self-start view-enter">
+          <div className="sticky top-14 w-[320px] self-start view-enter">
             <OverlapGuideInspector
               groupName={schedule.groupName}
               groups={overlapGroups}

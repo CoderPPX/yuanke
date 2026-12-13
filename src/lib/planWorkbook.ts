@@ -1,4 +1,4 @@
-import type { CourseItem, WatchlistSchedulePayload } from "@/types/ipc";
+import type { CourseItem, WatchlistSchedulePayload } from "../types/ipc.ts";
 
 type Cell = string | number;
 const header = ["课号", "课程名", "学分", "状态", "教学班", "授课教师", "上课时间", "地点", "社区评分"];

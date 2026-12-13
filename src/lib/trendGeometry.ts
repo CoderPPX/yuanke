@@ -1,4 +1,4 @@
-import type { TrendPoint } from "@/types/ipc";
+import type { TrendPoint } from "../types/ipc.ts";
 
 export function computeYAxis(trends: TrendPoint[]): { domain: [number, number]; ticks: number[] } {
   const values = trends.map((t) => t.avg).filter((v) => Number.isFinite(v));

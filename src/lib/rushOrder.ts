@@ -1,4 +1,4 @@
-import type { OfferedClassView, ScheduleCourseEntry } from "@/types/ipc";
+import type { OfferedClassView, ScheduleCourseEntry } from "../types/ipc.ts";
 
 /**
  * Default ranked classes for a course before the user saves a custom order:

@@ -1,5 +1,9 @@
-import type { OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "@/types/ipc";
+import type { OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
 import { addSlotsToBoard, lessonConflictsWithBoard, slotsOverlap, timePattern } from "./scheduleEngine.ts";
+
+export function shouldAutoCollapseSidebar(viewportWidth: number, inspectorOpen: boolean): boolean {
+  return inspectorOpen && viewportWidth >= 1280 && viewportWidth < 1440;
+}
 
 export const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export const PERIOD_TIMES = [

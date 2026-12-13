@@ -1,5 +1,5 @@
 import { PERIOD_TIMES } from "./timetable.ts";
-import type { TimeSlot, WatchlistSchedulePayload } from "@/types/ipc";
+import type { TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
 
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();

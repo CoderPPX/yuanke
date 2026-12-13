@@ -11,12 +11,20 @@ import {
   FileSpreadsheet,
   Image as ImageIcon,
   Loader2,
+  Smartphone,
 } from "lucide-react";
 import { ActionTooltip, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/tauri";
 import { buildScheduleGridBlocks, courseColorMap } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import type { WatchlistSchedulePayload } from "@/types/ipc";
+
+type ExportFormat = "ics" | "png" | "wallpaper";
+
+const imageOptions = [
+  { format: "png", icon: ImageIcon, title: "保存课表图片", subtitle: "高清长图 PNG，适合截图分享" },
+  { format: "wallpaper", icon: Smartphone, title: "存为手机壁纸", subtitle: "9:19.5 锁屏留白 · 适配全面屏手机" },
+] as const;
 
 export function TimetableExportButtons({
   plan,
@@ -37,7 +45,7 @@ export function TimetableExportButtons({
 }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<"ics" | "png" | null>(null);
+  const [busy, setBusy] = useState<ExportFormat | null>(null);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [askDate, setAskDate] = useState(false);
   const [date, setDate] = useState("");
@@ -101,7 +109,7 @@ export function TimetableExportButtons({
     };
   }, [open]);
 
-  async function handleExport(format: "ics" | "png") {
+  async function handleExport(format: ExportFormat) {
     if (!schedule || schedule.entries.length === 0) {
       setMessage({ text: "当前方案还没有课程，请先导入或添加课程。", ok: false });
       return;
@@ -111,11 +119,12 @@ export function TimetableExportButtons({
     try {
       let blob: Blob;
       let note = "";
-      if (format === "png") {
-        const { timetableImage } = await import("@/lib/timetableImageExport");
+      if (format !== "ics") {
+        const { timetableImage, timetableWallpaperImage } = await import("@/lib/timetableImageExport");
         const blocks = buildScheduleGridBlocks(schedule, undefined, { onlyPicked });
         const colors = courseColorMap(schedule.entries);
-        blob = await timetableImage(plan, schedule.termId, schedule.entries, blocks, colors);
+        const render = format === "wallpaper" ? timetableWallpaperImage : timetableImage;
+        blob = await render(plan, schedule.termId, schedule.entries, blocks, colors);
       } else {
         const { buildCalendar, isTermMonday } = await import("@/lib/icsExport");
         if (!schedule.entries.some((entry) => entry.offeredClasses.some((c) => c.picked))) {
@@ -151,10 +160,14 @@ export function TimetableExportButtons({
         }
       }
       const { saveTimetable } = await import("@/lib/saveTimetable");
-      if (await saveTimetable(plan, format, blob)) {
+      const saved = format === "wallpaper"
+        ? await saveTimetable(`${plan}-手机壁纸`, "png", blob)
+        : await saveTimetable(plan, format, blob);
+      if (saved) {
         setAskDate(false);
         setMessage({
-          text: format === "png" ? "高清课表图片已保存" : `日历文件已保存 · ${note}`,
+          text: format === "wallpaper" ? "手机锁屏壁纸已保存"
+            : format === "png" ? "高清课表图片已保存" : `日历文件已保存 · ${note}`,
           ok: true,
         });
       }
@@ -209,25 +222,24 @@ export function TimetableExportButtons({
           role="menu"
           className="fixed z-40 w-68 max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_8px_28px_rgba(32,30,28,0.12)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
         >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!!busy || !hasScheduleCourses}
-            onClick={() => handleExport("png")}
-            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
-          >
-            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-              {busy === "png" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ImageIcon className="h-3.5 w-3.5" />
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-foreground">保存课表图片</span>
-              <span className="block text-[11px] text-muted">高清长图 PNG，适合截图分享</span>
-            </span>
-          </button>
+          {imageOptions.map(({ format, icon: Icon, title, subtitle }) => (
+            <button
+              key={format}
+              type="button"
+              role="menuitem"
+              disabled={!!busy || !hasScheduleCourses}
+              onClick={() => handleExport(format)}
+              className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+            >
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                {busy === format ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-semibold text-foreground">{title}</span>
+                <span className="block text-[11px] text-muted">{subtitle}</span>
+              </span>
+            </button>
+          ))}
 
           <button
             type="button"

@@ -39,7 +39,7 @@ import type {
   WatchlistDetail,
   WatchlistSchedulePayload,
   WatchlistSummary,
-} from "@/types/ipc";
+} from "../types/ipc.ts";
 import {
   getWebReviewApiBaseUrl,
   getWebWorkerBaseUrl,
@@ -48,7 +48,7 @@ import {
   setWebReviewApiBaseUrl,
   setWebWorkerBaseUrl,
   webApi,
-} from "@/lib/webApi";
+} from "./webApi.ts";
 
 export {
   getWebReviewApiBaseUrl,
@@ -236,7 +236,7 @@ const tauriApi = {
   closeJwImportWindow: () => invoke<void>("close_jw_import_window"),
 
   // v0.3 Starred page, AI connection test & GitHub update check
-  listStarredCourses: () => invoke<import("@/types/ipc").CourseItem[]>("list_starred_courses"),
+  listStarredCourses: () => invoke<import("../types/ipc.ts").CourseItem[]>("list_starred_courses"),
   testAiConnection: (input: TestAiConnectionInput, _signal?: AbortSignal) =>
     invoke<TestAiConnectionResult>("test_ai_connection", { input }),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),

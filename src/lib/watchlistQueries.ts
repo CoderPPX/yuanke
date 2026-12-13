@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useIsFetching, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/tauri";
-import { hasWebJcourseKey, webApi } from "@/lib/webApi";
-import type { WatchlistSchedulePayload, WatchlistSummary } from "@/types/ipc";
+import { api } from "./tauri.ts";
+import { hasWebJcourseKey, webApi } from "./webApi.ts";
+import type { WatchlistSchedulePayload, WatchlistSummary } from "../types/ipc.ts";
 
 export const ratingRecoveryKey = ["watchlist-rating-recovery"] as const;
 

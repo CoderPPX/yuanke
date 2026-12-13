@@ -18,97 +18,98 @@
 
 ---
 
-## 快速使用
+## 从试排到抢选 · v0.4.5
 
-- **官网主页**：[https://yuanke-app.xyz](https://yuanke-app.xyz)
-- **网页版直达**：[https://yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
-- **桌面客户端**：前往 [GitHub Releases](https://github.com/onlielll/yuanke/releases/latest) 下载对应安装包
-  - macOS（Apple Silicon）：`aarch64.dmg`
-  - macOS（Intel）：`x64.dmg`
-  - Windows：`x64-setup.exe`
+打开[网页版](https://yuanke-4qi.pages.dev)就能排课，无需登录或填写 Key。也可以在 [Releases](https://github.com/onlielll/yuanke/releases/latest) 下载 macOS（Apple Silicon 或 Intel）或 Windows x64 安装包。
 
----
+**源课只帮你规划和核对，正式选课仍需在交大教务系统提交。**
 
-## 主要功能
+### 1. 按专业一键载入，跟着右侧引导选班
 
-### 1. 按专业载入与自动排课
-选择学期与专业即可将推荐课程载入周课表，自动识别单双周并标出时间冲突；配合「智能排课」可按避早八等条件一键生成无冲突方案。
+选好学期和专业，载入推荐课程。右侧选课引导会把同一门课的多个可选时段铺在周课表上。鼠标悬浮时，聚光灯会突出该班的所有上课时段，方便看清一周上几次、在哪几天上。
+
+冲突检测会核对实际周次，单周和双周可以共用同一时段。想避开早八，可以用「智能排课」生成候选方案，再对比不同安排。
 
 <img src="docs/demos/import-by-major.gif" alt="按专业载入与智能排课" width="880" />
 
-### 2. 空闲时段筛选不撞课通识与体育课
-在课表上点击空白时段或打开「选课助手」，自动隐藏与当前方案冲突的班次，按类别、校区与时段快速补齐通识课和体育课。
+### 2. 从空白时段挑通识与体育课
+
+点击周课表的空白时段，或打开「选课助手」，按时段和校区找不撞课的班次。没有 Key 时，源课根据开课目录里的课程性质、课名、院系和课号近似筛选。连接选课社区后，可以按通识模块精确筛选并参考评分。学分认定请以培养方案为准。
 
 <img src="docs/demos/free-slot-gened.gif" alt="空闲时段不撞课筛通识" width="880" />
 
-### 3. 全校开课检索、同课老师对比与评分趋势
-支持按课号、课名、院系与教师检索当学期在开教学班；填入个人选课社区只读 API Key（BYOK）后，可在课表内实时查看教师评分、各学期均分趋势与评价正文，并支持一键整理对比材料。
+### 3. 海选核对与抢选清单
+
+1. 海选前在「海选 · 对比」保存试选方案快照，记下当时选定的班次。
+2. 出结果后逐门核对海选结果，把落选课程一键放回抢选清单。
+3. 上下拖动班次排好第 1、2、3 顺位。首选和周课表双向联动，改动一处，另一处跟着更新。抢选时一键复制课号，首选满班就看下一顺位。
+
+### 4. 全校开课检索、同课老师对比与评分趋势
+
+在「本学期开课库」按课号、课名、老师或学院搜索。核对老师、时间和教室后，点「加入并选定此班」。同一门课可以直接改选，其他课占用的时段会标出冲突。还没想好跟哪位老师上课，可以点「仅加待选」。
+
+按需连接选课社区后，可以对比同课老师的评分分布、评价人数和历年各学期的评分趋势，阅读评价正文，或导出 AI 选课分析包自行对比。
 
 <img src="docs/demos/compare-teachers.gif" alt="全校开课检索与同课老师对比" width="880" />
 
-### 4. 多方案、导出、跨端同步与移动端适配
-- 支持建立多套选课方案对照；一键导出高清 PNG 课表图片与 `.ics` 手机日历。
-- 支持纯本地生成的 `YK1:` 口令，用于电脑与手机间同步方案，或在「搭子拼课表」中查找共同空闲时段。
-- 手机浏览器提供按天 / 整周切换视图，随时查看与调整方案。
+### 5. 导出课表、换设备和找搭子
+
+- **图片**可选高清课表 PNG 或手机锁屏壁纸 PNG（9:19.5，1080 × 2340）。壁纸顶部为时钟和日期留白，周末有课时才扩展到周六或周日。
+- **日历**按校历生成 `.ics`，保留实际上课周次和单双周。若缺少开学日期，按提示选择第一周的周一。
+- **表格**支持网页版与桌面端纯本地生成 `.xlsx`。网页版可以直接导出方案，桌面端需先同步课程数据。
+- **换设备**用 `YKS1:` 口令迁移完整方案，包括学期、专业、课号、选班记录和星标。手机浏览器可切换单日和整周视图。
+- **搭子拼课表**用 `YK1:` 口令分享上课时段，找出共同空闲时段。只发给愿意分享日程的人。
 
 <img src="docs/demos/mobile-view.gif" alt="移动端课表适配" width="320" />
 
----
-
 ## 网页版与桌面端对比
 
-| 功能 | 网页版 | 桌面客户端（macOS / Windows） |
+| 功能 | 网页版 | 桌面端（macOS / Windows） |
 | :--- | :--- | :--- |
-| 开课目录检索、按专业载入、冲突检测、智能排课 | 支持 | 支持 |
-| 不撞课筛通识 / 体育、搭子拼课表、`YK1:` 跨端同步 | 支持 | 支持 |
-| 高清 PNG 存图、`.ics` 手机日历导出 | 支持 | 支持 |
-| 选课社区评分、趋势与评价（BYOK） | 填入个人 API Key 后经无状态代理实时读取 | 填入个人 API Key 后本机直连读取 |
-| 个人 API Key 存储方式 | 仅存本机浏览器 `localStorage`，查询时通过 HTTPS 请求头透传 | macOS 钥匙串 / Windows 凭据管理器 |
-| 原生 `.xlsx` 导出、内置教务页面课号读取 | — | 支持 |
+| 按专业载入、选课引导、智能排课、全校检索 | 支持 | 支持 |
+| 空白时段筛通识与体育、抢选清单、海选核对 | 支持 | 支持 |
+| 高清课表 PNG、手机壁纸 PNG、`.ics` 日历 | 支持 | 支持 |
+| 本地 `.xlsx` 导出 | 支持 | 支持 |
+| `YKS1:` 方案迁移、`YK1:` 搭子拼课表 | 支持 | 支持 |
+| 选课社区评分与评价（BYOK） | HTTPS 无状态代理转发 | 本机直连 |
+| 个人 Key | 浏览器 localStorage | 系统钥匙串 / 凭据管理器 |
+| 方案与目录 | 浏览器本地存储（IndexedDB） | 本机 SQLite，已下载数据可离线查看 |
+| 教务系统（JWC）原生窗口只读导入课号 | 可手动粘贴课号 | 支持 |
 
----
+## 数据来源、隐私与访问频率
 
-## 数据来源与隐私边界（BYOK）
+- **公开目录**来自 Course+。方案保存在当前设备，清除浏览器站点数据前请先导出方案口令。
+- **社区数据只用个人 Key（BYOK）**。在[选课社区](https://course.sjtu.plus/api-key)生成只读 Key，填入「偏好设置」。源课不提供共享 Key，不索取或保存 jAccount 密码。网页端经 HTTPS 的 `X-Jcourse-Key` 请求头传递凭据。桌面端优先使用系统 Keychain 或 Windows 凭据管理器，受限时可回退到本地文件（Unix 权限 `0600`）。
+- **服务端不存储或缓存社区评分、评价或 Key**。`/api/jcourse/*` 始终使用 `Cache-Control: no-store`。客户端可在本机缓存查询结果，减少重复请求。导出材料仅供个人选课参考，请勿公开转载他人评价。
+- **礼貌访问**。桌面客户端和 Node 代理串行访问社区上游，请求间隔至少 250 毫秒。遇到 `429` 按 `Retry-After` 提示等待，遇到 `403` 停止请求并检查权限。
 
-- **纯 BYOK、服务端零社区内容存储**：尊重 [course.sjtu.plus](https://course.sjtu.plus) 的内容边界。服务端仅提供公开开课目录，不复制、不存储、不缓存任何社区评价数据，也不内置共享 Key。未填 Key 时可正常使用全部排课功能，也可随时跳转原站查看评价；填写个人 Key 后，查询结果仅在用户自己的设备本地做短期缓存以减少重复请求。
-- **凭据隔离**：个人只读 API Key 可在 `course.sjtu.plus/api-key` 生成。桌面端保存在系统钥匙串（受限环境回退至 `0600` 权限本地文件）；网页端仅保存在本地浏览器，查询时经 `X-Jcourse-Key` 请求头通过 HTTPS 发送至无状态代理转发鉴权，代理不记录、不持久化任何凭据。项目不请求、不保存 jAccount 密码。
-- **礼貌访问**：上游只读请求严格保持 ≥ 250ms 串行间隔；遇到 `429` 遵守 `Retry-After` 退避，遇到 `403` 立即停止。
-- **尊重匿名评价**：导出材料与对比整理不含个人身份信息，仅供个人选课参考，请勿将他人评价二次公开搬运。
+## 架构与自托管
 
----
+React、TypeScript 和 Vite 构建两端共用的界面。排课与冲突检测在本机完成。桌面端通过 Tauri 2 调用 Rust 和 SQLite，网页端通过浏览器存储与只读接口工作。
 
-## 本地开发与构建
+- Cloudflare Pages 托管静态页面，Worker 提供公开目录和社区只读转发。可选 KV 仅用于公开开课目录。参见 [Worker 部署](worker/README.md) 和 [目录快照脚本](scripts/README.md)。
+- 正式网页版默认通过 `https://api.yuanke-app.xyz` 读取社区数据，可在偏好设置中更改。自托管可使用[无状态 Node 代理](server/README.md)，配置 HTTPS 并避免记录凭据。
 
-### 环境要求
-- Node.js 20+、`pnpm`
-- Rust stable 工具链（仅桌面端需要）
-- macOS：Xcode Command Line Tools；Windows：Visual Studio C++ 构建工具与 WebView2
+## 本地开发与测试
 
-### 开发与测试
+建议使用 Node.js 22.18+ 和 pnpm，方便直接运行导入 TypeScript 的测试。桌面开发另需 Rust stable，macOS 需 Xcode Command Line Tools，Windows 需 Visual Studio C++ 构建工具与 WebView2。
+
 ```bash
 pnpm install
 
-# 启动网页版开发服务
+# 按平台选择开发服务
 pnpm dev
-
-# 启动 Tauri 桌面端开发预览
 pnpm tauri dev
 
-# 前端构建与桌面端打包
+# 构建网页与桌面安装包
 pnpm build
 pnpm tauri build
 
-# 运行测试
-node --test scripts/*.test.mjs
+# 前端与代理属性测试、代理集成测试、桌面端测试
+node --test scripts/*.test.mjs server/review-proxy-properties.test.mjs
 node --test server/review-proxy.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
-
-### 自托管部署参考
-- **Cloudflare Pages / Worker + KV**：用于托管网页端静态资源、公开开课目录与同源无状态透传。复制 `worker/wrangler.example.jsonc` 为 `worker/wrangler.jsonc` 并配置 KV Namespace ID（KV 仅存公开开课目录），详见 [worker/README.md](worker/README.md) 与 [scripts/README.md](scripts/README.md)。
-- **国内无状态只读代理（可选）**：零依赖 Node 18+ 服务，搭配 Caddy 自动 HTTPS（日志过滤 `X-Jcourse-Key`）与 `systemd` 隔离运行，详见 [server/README.md](server/README.md)。正式网页版默认路由至 `https://api.yuanke-app.xyz`，也可在「偏好设置」中自定义或清空回退同源。
-
----
 
 ## 开源协议与说明
 

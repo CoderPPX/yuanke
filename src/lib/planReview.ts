@@ -1,4 +1,4 @@
-import type { ScheduleCourseEntry, WatchlistSchedulePayload } from "@/types/ipc";
+import type { ScheduleCourseEntry, WatchlistSchedulePayload } from "../types/ipc.ts";
 import { slotsOverlap } from "./scheduleEngine.ts";
 import { buildScheduleGridBlocks, DAYS, weekRanges } from "./timetable.ts";
 

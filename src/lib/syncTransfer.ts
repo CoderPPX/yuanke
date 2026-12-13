@@ -1,6 +1,6 @@
-import type { SyncPlanTarget } from "@/types/ipc";
-import { api } from "@/lib/tauri";
-import { extractErrorMessage } from "@/lib/utils";
+import type { SyncPlanTarget } from "../types/ipc.ts";
+import { api } from "./tauri.ts";
+import { extractErrorMessage } from "./utils.ts";
 
 export interface SyncWatchlistSnapshot {
   id?: string;

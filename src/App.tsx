@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
-import { buildDisambiguatedPlanLabels } from "@/lib/timetable";
+import { buildDisambiguatedPlanLabels, shouldAutoCollapseSidebar } from "@/lib/timetable";
 import { computeReviewOverlapGroups } from "@/lib/planReview";
 import { cn } from "@/lib/utils";
 import { onWebConnectionChange, hasWebJcourseKey } from "@/lib/webApi";
@@ -70,6 +70,11 @@ const prefetchTab = (id: NavTab) => {
 type NavTab = "watchlist" | "search" | "starred" | "settings";
 const ACTIVE_WATCHLIST_KEY = "yuanke_active_watchlist_v1";
 
+function subscribeViewport(notify: () => void) {
+  window.addEventListener("resize", notify);
+  return () => window.removeEventListener("resize", notify);
+}
+
 export default function App() {
   const queryClient = useQueryClient();
   const [tab, setTab] = React.useState<NavTab>("watchlist");
@@ -101,6 +106,32 @@ export default function App() {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const autoCollapsedSidebarRef = React.useRef(false);
+  const [inspectorOpen, setInspectorOpen] = React.useState(false);
+  const shouldYield = React.useSyncExternalStore(
+    subscribeViewport,
+    () => tab === "watchlist" && shouldAutoCollapseSidebar(window.innerWidth, inspectorOpen),
+  );
+  const previousYieldRef = React.useRef(false);
+
+  React.useLayoutEffect(() => {
+    // Manual toggles take ownership until the next entry into the range.
+    if (previousYieldRef.current === shouldYield) return;
+    previousYieldRef.current = shouldYield;
+    if (shouldYield && !sidebarCollapsed) {
+      autoCollapsedSidebarRef.current = true;
+      setSidebarCollapsed(true);
+    } else if (!shouldYield && autoCollapsedSidebarRef.current) {
+      autoCollapsedSidebarRef.current = false;
+      setSidebarCollapsed(false);
+    }
+  }, [shouldYield, sidebarCollapsed]);
+
+  const toggleSidebar = React.useCallback(() => {
+    autoCollapsedSidebarRef.current = false;
+    setSidebarCollapsed((collapsed) => !collapsed);
+  }, []);
+
   const sidebarToggleRef = React.useRef<HTMLButtonElement | null>(null);
   const [activeWatchlistId, setActiveWatchlistId] = React.useState<string | null>(() => {
     try {
@@ -598,12 +629,12 @@ export default function App() {
           return;
         }
         e.preventDefault();
-        setSidebarCollapsed((v) => !v);
+        toggleSidebar();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleSidebar]);
 
   const pageTitle =
     tab === "watchlist"
@@ -659,7 +690,7 @@ export default function App() {
           <button
             type="button"
             tabIndex={sidebarCollapsed ? -1 : 0}
-            onClick={() => setSidebarCollapsed(true)}
+            onClick={toggleSidebar}
             title="收起侧边栏（Ctrl / ⌘ + B）"
             aria-label="收起侧边栏"
             className="rounded-lg border border-transparent p-1.5 text-muted hover:border-border hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
@@ -975,7 +1006,7 @@ export default function App() {
               <button
                 ref={sidebarToggleRef}
                 type="button"
-                onClick={() => setSidebarCollapsed(false)}
+                onClick={toggleSidebar}
                 aria-expanded={false}
                 title="展开侧边栏（Ctrl / ⌘ + B）"
                 className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-foreground shadow-[var(--shadow-control)] transition-[background-color,border-color,color,transform] duration-150 hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent active:scale-[0.98] cursor-pointer"
@@ -1083,6 +1114,7 @@ export default function App() {
           )}
           {tab === "watchlist" && !watchlistsQuery.isError && (
             <WatchlistPage
+              onInspectorOpenChange={setInspectorOpen}
               key={connectionVersion}
               catalogQuery={catalogQuery}
               recovering={recovering}
@@ -1109,6 +1141,7 @@ export default function App() {
                 key={connectionVersion}
                 mode={searchMode}
                 onModeChange={setSearchMode}
+                schedule={activeWatchlist?.codeCount ? schedule : undefined}
                 activeWatchlistId={activeWatchlist?.id ?? null}
                 hasJcourseKey={hasJcourseKey}
                 onOpenCourse={handleOpenCourseGuarded}

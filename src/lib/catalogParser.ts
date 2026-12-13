@@ -1,4 +1,4 @@
-import type { CatalogLesson, TimeSlot } from "@/types/ipc";
+import type { CatalogLesson, TimeSlot } from "../types/ipc.ts";
 
 const DAY_CHAR: Record<string, number> = {
   一: 1,

@@ -1,4 +1,4 @@
-import type { CourseItem, ReviewItem, TrendPoint } from "@/types/ipc";
+import type { CourseItem, ReviewItem, TrendPoint } from "../types/ipc.ts";
 
 export interface InsightBadge {
   label: string;

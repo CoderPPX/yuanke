@@ -17,7 +17,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { api, copyTextSafe } from "@/lib/tauri";
-import { isPeCourse } from "@/lib/scheduleEngine";
+import { conflictingCatalogClasses, isPeCourse } from "@/lib/scheduleEngine";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type {
   CatalogLesson,
@@ -25,6 +25,7 @@ import type {
   CourseItem,
   TeacherCoursesPayload,
   TeacherInfo,
+  WatchlistSchedulePayload,
 } from "@/types/ipc";
 import { Badge, Button, Card, Input, SegmentedControl, Select } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
@@ -90,6 +91,7 @@ function matchesCatalogGenedFilter(lesson: CatalogLesson, filterKey: string): bo
 export function SearchPage({
   mode, onModeChange,
   activeWatchlistId,
+  schedule,
   hasJcourseKey,
   onOpenCourse,
   onCompareCourses,
@@ -98,6 +100,7 @@ export function SearchPage({
   mode: "catalog" | "course" | "teacher";
   onModeChange: (mode: "catalog" | "course" | "teacher") => void;
   activeWatchlistId: string | null;
+  schedule: WatchlistSchedulePayload | undefined;
   hasJcourseKey: boolean;
   onOpenCourse: (courseId: number) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
@@ -144,7 +147,16 @@ export function SearchPage({
   }, [mode]);
   const [searched, setSearched] = React.useState(false);
 
-  const [addedCodes, setAddedCodes] = React.useState<Set<string>>(new Set());
+  const [saving, setSaving] = React.useState(false);
+  const picksByCode = React.useMemo(
+    () => new Map(schedule?.entries.map(entry => [entry.code, entry.pickedJxbId])),
+    [schedule]
+  );
+  const sameTerm = schedule?.termId === resultTermId;
+  const conflicts = React.useMemo(
+    () => schedule && sameTerm ? conflictingCatalogClasses(schedule.entries, catalogItems) : new Set<string>(),
+    [schedule, sameTerm, catalogItems]
+  );
 
   const [catalogAttempt, retryCatalog] = React.useReducer((n: number) => n + 1, 0);
   // Initialize semester list for catalog mode
@@ -308,31 +320,37 @@ export function SearchPage({
     }
   };
 
-  const handleAddCode = async (code: string, bindTerm?: string) => {
-    if (!activeWatchlistId) return;
+  const handleAddCode = async (code: string, bindTerm?: string, jxbId?: string) => {
+    if (!activeWatchlistId || saving) return;
+    setSaving(true);
+    setError(null);
     try {
-      setError(null);
       if (bindTerm) {
         const currentPlan = await api.getWatchlistDetail(activeWatchlistId);
         if (currentPlan.termId && currentPlan.termId !== bindTerm) {
-          setError(
-            `当前方案为「${currentPlan.termId.replace("_", " 第")}学期」，与该课程所属学期（${bindTerm.replace("_", " 第")}学期）不同。为避免覆盖已有排课，请先新建方案后再添加。`
-          );
+          setError("这门课与当前方案的学期不同，请切换或新建方案。");
           return;
         }
-        await api.addCodesToWatchlist(activeWatchlistId, [code]);
+        if (!currentPlan.groups.some(group => group.code === code)) {
+          await api.addCodesToWatchlist(activeWatchlistId, [code]);
+        }
         if (!currentPlan.termId) {
-          await api.setWatchlistTerm(activeWatchlistId, bindTerm, null).catch(() => {});
+          await api.setWatchlistTerm(activeWatchlistId, bindTerm, null);
+        }
+        if (jxbId) {
+          await api.setWatchlistPick(activeWatchlistId, code, bindTerm, jxbId);
         }
       } else {
         await api.addCodesToWatchlist(activeWatchlistId, [code]);
       }
-      setAddedCodes((prev) => new Set(prev).add(code));
-      queryClient.invalidateQueries({ queryKey: ["watchlists"] });
-      queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
-      queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
     } catch (err) {
       setError(extractErrorMessage(err));
+    } finally {
+      // A failed pick can still leave a newly added course in the plan.
+      await Promise.all(["watchlists", "watchlist-detail", "watchlist-schedule"].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })
+      ));
+      setSaving(false);
     }
   };
 
@@ -369,7 +387,7 @@ export function SearchPage({
                   setTermId(next);
                   runCatalogQuery(next, query, nature, 0);
                 }}
-                wrapperClassName="w-44"
+                wrapperClassName="w-48 shrink-0"
               >
                 {semesters.map((s) => (
                   <option key={s.termId} value={s.termId}>
@@ -518,13 +536,16 @@ export function SearchPage({
           ) : (
             <div className="divide-y divide-border/60">
               {catalogItems.map((lesson) => {
-                const isAdded = addedCodes.has(lesson.code);
+                const picked = sameTerm ? picksByCode.get(lesson.code) : null;
+                const selected = picked === lesson.jxbId;
+                const disabled = !activeWatchlistId || saving || resultTermId !== termId;
+                const lessonTerm = lesson.termId || resultTermId;
                 return (
                   <div
                     key={lesson.jxbId}
                     className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-surface-subtle/35"
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-[1_1_260px]">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs font-semibold text-accent">
                           {lesson.code}
@@ -535,6 +556,7 @@ export function SearchPage({
                         <span className="text-xs font-medium text-secondary">
                           {lesson.mainTeacher || lesson.teachers}
                         </span>
+                        {conflicts.has(lesson.jxbId) && <Badge tone="warn">与当前课表冲突</Badge>}
                         {lesson.credit > 0 && <Badge tone="neutral">{lesson.credit} 学分</Badge>}
                         {lesson.courseNature && <Badge tone="neutral">{lesson.courseNature}</Badge>}
                       </div>
@@ -556,7 +578,7 @@ export function SearchPage({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         variant="ghost"
                         size="sm"
@@ -581,14 +603,24 @@ export function SearchPage({
                         )}
                         {copiedCode === lesson.code ? "已复制" : "复制课号"}
                       </Button>
+                      {!picksByCode.has(lesson.code) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={disabled}
+                          onClick={() => handleAddCode(lesson.code, lessonTerm)}
+                        >
+                          仅加待选
+                        </Button>
+                      )}
                       <Button
-                        variant={isAdded ? "secondary" : "outline"}
+                        variant={selected ? "secondary" : "primary"}
                         size="sm"
-                        disabled={!activeWatchlistId || (loading && resultTermId !== termId)}
-                        onClick={() => handleAddCode(lesson.code, lesson.termId || resultTermId || termId)}
+                        disabled={disabled || selected}
+                        onClick={() => handleAddCode(lesson.code, lessonTerm, lesson.jxbId)}
                       >
-                        {isAdded ? <Check className="h-3.5 w-3.5 text-ok" /> : <Plus className="h-3.5 w-3.5" />}
-                        {isAdded ? "已加入课表" : "加入课表"}
+                        {selected && <Check className="h-3.5 w-3.5 text-ok" />}
+                        {selected ? "已选定此班" : picked ? "改选此班" : "加入并选定此班"}
                       </Button>
                     </div>
                   </div>
@@ -640,7 +672,7 @@ export function SearchPage({
 
           <div className="divide-y divide-border/60 lg:hidden">
             {courseResults.map((c) => {
-              const isAdded = addedCodes.has(c.code);
+              const isAdded = picksByCode.has(c.code);
               return (
                 <article key={c.id} className="space-y-2.5 p-3.5 text-xs">
                   <div className="space-y-1">
@@ -660,7 +692,7 @@ export function SearchPage({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <MiniDistributionBar rating={c.rating} />
                     <div className="ml-auto flex items-center gap-1.5">
-                      <Button variant="outline" size="sm" disabled={!activeWatchlistId} onClick={() => handleAddCode(c.code)}>
+                      <Button variant="outline" size="sm" disabled={!activeWatchlistId || saving} onClick={() => handleAddCode(c.code)}>
                         {isAdded ? <Check className="h-3 w-3 text-ok" /> : <Plus className="h-3 w-3" />}
                         {isAdded ? "已加入" : "加课表"}
                       </Button>
@@ -685,7 +717,7 @@ export function SearchPage({
               </thead>
               <tbody>
                 {courseResults.map((c) => {
-                  const isAdded = addedCodes.has(c.code);
+                  const isAdded = picksByCode.has(c.code);
                   return (
                     <tr
                       key={c.id}
@@ -728,7 +760,7 @@ export function SearchPage({
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={!activeWatchlistId}
+                            disabled={!activeWatchlistId || saving}
                             onClick={() => handleAddCode(c.code)}
                           >
                             {isAdded ? <Check className="h-3 w-3 text-ok" /> : <Plus className="h-3 w-3" />}
@@ -832,10 +864,10 @@ export function SearchPage({
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={!activeWatchlistId}
+                          disabled={!activeWatchlistId || saving}
                           onClick={() => handleAddCode(c.code)}
                         >
-                          {addedCodes.has(c.code) ? "已加入" : "+ 课表"}
+                          {picksByCode.has(c.code) ? "已加入" : "+ 课表"}
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => onOpenCourse(c.id)}>
                           评价 →

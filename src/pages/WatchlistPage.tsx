@@ -71,6 +71,7 @@ const TrialAuditModal = React.lazy(loadTrialAuditModal);
 const RushListPanel = React.lazy(loadRushListPanel);
 
 export function WatchlistPage({
+  onInspectorOpenChange,
   catalogQuery,
   recovering,
   schedule,
@@ -88,6 +89,7 @@ export function WatchlistPage({
   onOpenSettings,
   onGoSearch,
 }: ReturnType<typeof useWatchlistSchedule> & {
+  onInspectorOpenChange?: (open: boolean) => void;
   activeWatchlistId: string | null;
   plans: WatchlistSummary[];
   onSelectPlan: (id: string) => void;
@@ -899,6 +901,7 @@ export function WatchlistPage({
           {schedule ? (
             <LazyRegion fallback={<p role="status" className="text-sm text-muted">正在打开周课表…</p>}>
               <WeeklyTimetable
+                onInspectorOpenChange={onInspectorOpenChange}
                 key={detail.id}
                 schedule={schedule}
                 hasJcourseKey={hasJcourseKey}

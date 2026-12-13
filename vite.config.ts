@@ -29,6 +29,17 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "vendor-react";
+          if (/\/node_modules\/@tanstack\/(react-query|query-core)\//.test(id)) return "vendor-query";
+          if (id.includes("/node_modules/lucide-react/")) return "vendor-icons";
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,
