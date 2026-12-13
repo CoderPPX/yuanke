@@ -40,8 +40,18 @@ function CommunityKeyConnectBody({
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [hasInput, setHasInput] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const [slowHint, setSlowHint] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const desktop = isTauriRuntime();
+
+  React.useEffect(() => {
+    if (!busy) {
+      setSlowHint(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowHint(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -139,6 +149,12 @@ function CommunityKeyConnectBody({
             {busy ? "验证中…" : "验证并开启"}
           </Button>
         </form>
+
+        {busy && slowHint && (
+          <div role="status" className="rounded-lg border border-border bg-surface-subtle/60 px-3 py-2 text-xs text-secondary">
+            首次连接网络较慢，正在等待选课社区响应…
+          </div>
+        )}
 
         {error && (
           <div role="status" className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">

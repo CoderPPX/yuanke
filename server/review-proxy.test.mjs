@@ -272,7 +272,7 @@ test('CORS covers success, errors, preflight, and requests without Origin', asyn
   const opts = await f.request(course, { method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' } });
   assert.equal(opts.status, 204);
   assert.equal(await opts.text(), '');
-  assert.equal(opts.headers.get('access-control-max-age'), '600');
+  assert.equal(opts.headers.get('access-control-max-age'), '86400');
   assert.equal(opts.headers.get('access-control-allow-methods'), 'GET, OPTIONS');
   assert.equal(opts.headers.get('access-control-allow-headers'), 'Content-Type, X-Jcourse-Key');
   const res = await f.get('/missing', { headers: { Origin: origin } });

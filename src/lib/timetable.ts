@@ -547,15 +547,18 @@ export function buildScheduleGridBlocks(
     }
   }
 
+  const groupName = schedule.groupName?.trim() || "";
   for (const item of multiPending) {
     const ranked = item.candidates.map((cls) => ({
       cls,
       conflict: lessonConflictsWithBoard(cls.lesson, occupiedBoard) ? 1 : 0,
+      inGroup: groupName && matchesGroupName(cls.lesson.jxbzc, groupName) ? 1 : 0,
       score: cls.matchedCourse?.rating.score ?? 0,
       count: cls.matchedCourse?.rating.count ?? 0,
     }));
     ranked.sort((a, b) => {
       if (a.conflict !== b.conflict) return a.conflict - b.conflict;
+      if (b.inGroup !== a.inGroup) return b.inGroup - a.inGroup;
       if (b.score !== a.score) return b.score - a.score;
       return b.count - a.count;
     });
@@ -612,9 +615,41 @@ export function buildScheduleGridBlocks(
   return blocks;
 }
 
-export function focusForBlock(activeCode: string | null, block: GridBlock) {
-  return {
-    activeCode: block.isAlternative || activeCode !== block.code ? block.code : null,
-    candidateJxbId: block.isAlternative ? block.candidateJxbId : undefined,
-  };
+export function focusForBlock(
+  previous: { activeCode: string | null; candidateJxbId?: string } | string | null,
+  block: GridBlock
+): { activeCode: string | null; candidateJxbId?: string } {
+  const prevCode =
+    typeof previous === "string" || previous === null ? previous : previous.activeCode;
+  const prevCandidate =
+    typeof previous === "object" && previous !== null ? previous.candidateJxbId : undefined;
+  const isCandidateBlock = Boolean(
+    (block.isAlternative || block.slotMode === "multi_preview") && block.candidateJxbId
+  );
+
+  if (prevCode !== block.code) {
+    return {
+      activeCode: block.code,
+      candidateJxbId: isCandidateBlock ? block.candidateJxbId : undefined,
+    };
+  }
+  // Same course clicked again: switch to the clicked option if it differs from current candidate
+  if (
+    typeof previous === "object" &&
+    previous !== null &&
+    isCandidateBlock &&
+    prevCandidate !== block.candidateJxbId
+  ) {
+    return {
+      activeCode: block.code,
+      candidateJxbId: block.candidateJxbId,
+    };
+  }
+  if (block.isAlternative && typeof previous === "string") {
+    return {
+      activeCode: block.code,
+      candidateJxbId: block.candidateJxbId,
+    };
+  }
+  return { activeCode: null, candidateJxbId: undefined };
 }

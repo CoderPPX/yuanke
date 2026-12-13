@@ -154,9 +154,9 @@ export function lessonConflictsWithBoard(lesson: CatalogLesson, board: Occupancy
 }
 
 const STEM_PREFIX_RE =
-  /^(CS|SE|EE|ECE|EI|ICE|IS|AI|ME|AE|CE|MSE|NAOE|BME|MATH|PHY|PHYS|CHEM|BIO|LIFE|STAT|ENVR|ENER|NIS|PE|MARX|TH|MIL|ENGI|ENGR|DATA|ROBOT|AERO|NUCL|MAT|OPT|GEOS|OCEA|AGRI|PHAR|MED|NURS|VETE)/;
+  /^(CS|SE|EE|ECE|EI|ICE|IS|AI|ME|AE|CE|MSE|NAOE|BME|MATH|PHY|PHYS|CHEM|BIO|BIOL|LIFE|ECOL|AGRO|STAT|ENVR|ENER|NIS|PE|MARX|TH|MIL|ENGI|ENGR|DATA|ROBOT|AERO|NUCL|MAT|OPT|GEOS|OCEA|AGRI|PHAR|MED|NURS|VETE)/;
 const NON_HUMANITIES_KEYWORD_RE =
-  /(编程|MATLAB|Python|C\+\+|Java|算法|数据结构|机器学习|深度学习|神经网络|人工智能|编译器|操作系统|数据库|计算机网络|微机原理|嵌入式|单片机|集成电路|电路|模拟电子|数字电子|信号与系统|自动控制|力学|动力学|流体|热力学|电磁|量子|物理|化学|生物|基因|细胞|医学|临床|药理|解剖|船舶|海洋工程|航空|航天|机械|材料|焊接|土木|结构工程|能源|核工程|数学分析|高等数学|线性代数|概率论|微积分|数理方程|实验|实习|金工|工程图学|制图)/i;
+  /(编程|MATLAB|Python|C\+\+|Java|算法|数据结构|机器学习|深度学习|神经网络|人工智能|编译器|操作系统|数据库|计算机网络|微机原理|嵌入式|单片机|集成电路|电路|模拟电子|数字电子|信号与系统|自动控制|力学|动力学|流体|热力学|电磁|量子|物理|化学|生物|生态|基因|细胞|农业|医学|临床|药理|解剖|船舶|海洋工程|航空|航天|机械|材料|焊接|土木|结构工程|能源|核工程|数学|高等数学|线性代数|概率论|微积分|数理方程|实验|实习|金工|工程图学|制图)/i;
 
 export function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): boolean {
   const code = lesson.code.toUpperCase();
@@ -172,20 +172,16 @@ export function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): bo
     return false;
   }
   if (moduleKey === "人文学科" || moduleKey === "艺术修养（2022）" || moduleKey === "中华优秀传统文化（2022）") {
-    if (!isExplicitGened) {
-      if (STEM_PREFIX_RE.test(code)) return false;
-      if (NON_HUMANITIES_KEYWORD_RE.test(lesson.name)) return false;
-    }
+    if (STEM_PREFIX_RE.test(code)) return false;
+    if (NON_HUMANITIES_KEYWORD_RE.test(lesson.name)) return false;
     return (
       /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA)/.test(code) ||
       /(人文|艺术|历史|哲学|文学|音乐|媒体|艺术设计|工业设计|视觉设计|服装设计|设计思维|建筑美学|影视|外语|英语|法语|德语|日语|西班牙语|汉语|语言学|文化|审美)/.test(hay)
     );
   }
   if (moduleKey === "社会科学") {
-    if (!isExplicitGened) {
-      if (STEM_PREFIX_RE.test(code)) return false;
-      if (NON_HUMANITIES_KEYWORD_RE.test(lesson.name)) return false;
-    }
+    if (STEM_PREFIX_RE.test(code)) return false;
+    if (NON_HUMANITIES_KEYWORD_RE.test(lesson.name)) return false;
     return (
       /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
       /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)

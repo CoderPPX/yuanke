@@ -1687,6 +1687,7 @@
       text-decoration: none;
     }
     footer a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: .25em; }
+    .win-foot-campus { display: none; }
     .icp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; }
     a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
@@ -1701,10 +1702,11 @@
       .hero { padding-top: 1.65rem; }
       .sjtu-badge { font-size: .71rem; margin-bottom: .85rem; }
       .hero-actions { flex-direction: column; align-items: stretch; max-width: 20rem; margin-left: auto; margin-right: auto; }
-      .act-tabs { padding: .24rem; gap: .12rem; }
-      .act-slider { top: .24rem; height: calc(100% - .48rem); }
-      .act-pill { font-size: .72rem; padding: .38rem .58rem; gap: .25rem; }
-      .act-num { display: none; }
+      .act-tabs { padding: .2rem; gap: .08rem; }
+      .act-slider { top: .2rem; height: calc(100% - .4rem); }
+      .act-pill { font-size: .68rem; padding: .35rem .42rem; gap: .18rem; }
+      .act-num { font-size: .56rem; }
+      .win-foot-campus { display: inline; font-size: .66rem; color: var(--ink-3); font-weight: 500; }
       .stage-glow { display: none; }
       .stage-window { border-radius: 1.15rem; box-shadow: 0 18px 36px -14px rgba(30, 27, 24, .14), inset 0 1px 0 var(--rim-top); }
       .win-top { padding: .64rem .82rem; gap: .45rem; }
@@ -2145,6 +2147,7 @@
               <span>共 <b id="footCredits">18.0</b> 学分</span>
             </div>
             <span class="win-foot-hint" id="footHint">点击上方标签可随时切换演示场景</span>
+            <span class="win-foot-campus">闵行校区</span>
           </div>
         </div>
       </div>

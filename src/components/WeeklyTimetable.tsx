@@ -128,7 +128,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   const focusBlock = (block: GridBlock) => {
     setActiveStackId(null);
     setHoveredTarget(null);
-    setFocus(previous => focusForBlock(previous.activeCode, block));
+    setFocus(previous => focusForBlock(previous, block));
   };
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
   const [resolvingStack, setResolvingStack] = React.useState(false);
@@ -1106,7 +1106,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                               isSelected && !isHoverActive && "course-card-selected",
                               isDimmed && "course-card-dimmed",
                               isHoverMatch && "z-20 opacity-100 ring-2 ring-foreground shadow-lg",
-                              isHoverConflict && "z-15 opacity-100 ring-2 ring-bad shadow-md",
+                              isHoverConflict && "z-15 opacity-100 ring-2 ring-bad ring-offset-1 ring-offset-surface shadow-md",
                               isHoverSibling && "opacity-20",
                               isHoverActive && !isHoverMatch && !isHoverConflict && !isHoverSibling && !isRealConflict && "opacity-35",
                               !isHoverActive && guideHighlightCodes.size > 0 &&
@@ -1577,13 +1577,24 @@ function CourseSlotInspector({
   const [showOtherGroups, setShowOtherGroups] = React.useState(false);
   const prevCodeRef = React.useRef<string | null>(null);
 
+  const listContainerRef = React.useRef<HTMLDivElement>(null);
+  const highlighted = React.useRef<HTMLDivElement>(null);
+
+  const focusedTarget = React.useMemo(
+    () => (focus.candidateJxbId ? entry.offeredClasses.find(c => c.lesson.jxbId === focus.candidateJxbId) ?? null : null),
+    [entry.offeredClasses, focus.candidateJxbId]
+  );
+  const focusedPattern = React.useMemo(
+    () => (focusedTarget ? timePattern(focusedTarget) : null),
+    [focusedTarget]
+  );
+
   React.useLayoutEffect(() => {
     const codeChanged = prevCodeRef.current !== entry.code;
     prevCodeRef.current = entry.code;
-    const target = entry.offeredClasses.find(c => c.lesson.jxbId === focus.candidateJxbId);
-    if (target) {
-      if (target.conflictsWith.length) setOnlyNonConflicting(false);
-      if (groupName && !matchesGroupName(target.lesson.jxbzc, groupName)) {
+    if (focusedTarget) {
+      if (focusedTarget.conflictsWith.length) setOnlyNonConflicting(false);
+      if (groupName && !matchesGroupName(focusedTarget.lesson.jxbzc, groupName)) {
         setShowOtherGroups(true);
         return;
       }
@@ -1591,14 +1602,19 @@ function CourseSlotInspector({
     if (codeChanged) {
       setShowOtherGroups(false);
     }
-  }, [entry, focus, groupName]);
+  }, [entry.code, focusedTarget, groupName]);
 
-  const highlighted = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
-    if (highlighted.current?.getClientRects().length) {
-      highlighted.current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const el = highlighted.current;
+    if (!el || !el.getClientRects().length) return;
+    const container = listContainerRef.current;
+    if (!inSheet && container) {
+      const targetTop = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+      container.scrollTop = Math.max(0, targetTop - 12);
+    } else {
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-  }, [focus, showOtherGroups, onlyNonConflicting]);
+  }, [focus, showOtherGroups, onlyNonConflicting, inSheet]);
 
   const { majorOffered, otherOffered, hasGroupSplit } = React.useMemo(() => {
     const filtered = [...entry.offeredClasses].filter(
@@ -1606,6 +1622,16 @@ function CourseSlotInspector({
     );
     const sortFn = (a: OfferedClassView, b: OfferedClassView) => {
       if (a.picked !== b.picked) return a.picked ? -1 : 1;
+      if (focus.candidateJxbId) {
+        const aExact = a.lesson.jxbId === focus.candidateJxbId ? 1 : 0;
+        const bExact = b.lesson.jxbId === focus.candidateJxbId ? 1 : 0;
+        if (bExact !== aExact) return bExact - aExact;
+      }
+      if (focusedPattern) {
+        const aPat = timePattern(a) === focusedPattern ? 1 : 0;
+        const bPat = timePattern(b) === focusedPattern ? 1 : 0;
+        if (bPat !== aPat) return bPat - aPat;
+      }
       const aConf = a.conflictsWith.length > 0 ? 1 : 0;
       const bConf = b.conflictsWith.length > 0 ? 1 : 0;
       if (aConf !== bConf) return aConf - bConf;
@@ -1639,12 +1665,12 @@ function CourseSlotInspector({
         hasGroupSplit: false,
       };
     }
-    return {
-      majorOffered: major.sort(sortFn),
-      otherOffered: other.sort(sortFn),
-      hasGroupSplit: other.length > 0,
-    };
-  }, [entry.offeredClasses, groupName, onlyNonConflicting]);
+      return {
+        majorOffered: major.sort(sortFn),
+        otherOffered: other.sort(sortFn),
+        hasGroupSplit: other.length > 0,
+      };
+  }, [entry.offeredClasses, groupName, onlyNonConflicting, focus.candidateJxbId, focusedPattern]);
 
   const firstSlot = React.useMemo(() => {
     const picked = entry.offeredClasses.find((c) => c.picked);
@@ -1673,6 +1699,89 @@ function CourseSlotInspector({
     }
     return Array.from(set);
   }, [entry.allCachedCourses]);
+
+  const focusedInOther = Boolean(
+    hasGroupSplit &&
+      focusedTarget &&
+      !focusedTarget.picked &&
+      !matchesGroupName(focusedTarget.lesson.jxbzc, groupName)
+  );
+
+  const majorSection = (
+    <>
+      {hasGroupSplit && (
+        <div className="bg-accent-soft/35 px-4 py-1.5 text-[11px] font-semibold text-accent border-b border-border/60">
+          本专业推荐班次（{majorOffered.length}）
+        </div>
+      )}
+      <div className="divide-y divide-border/70">
+        {majorOffered.map((oc) => (
+          <OfferedClassCard
+            key={oc.lesson.jxbId}
+            oc={oc}
+            hasJcourseKey={hasJcourseKey}
+            loadingRating={loadingRatingCode === entry.code}
+            highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
+            matchesClickedSlot={Boolean(focusedPattern && timePattern(oc) === focusedPattern)}
+            courseSynced={entry.allCachedCourses.length > 0}
+            isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
+            busy={busyJxb !== null}
+            onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
+            onToggleStar={onToggleStar}
+            onOpenCourse={onOpenCourse}
+            onOpenTeacher={onOpenTeacher}
+            onRequestRating={onRequestRating}
+            onHover={(active) => onHoverClass?.(active ? oc : null)}
+          />
+        ))}
+      </div>
+    </>
+  );
+
+  const otherSection = hasGroupSplit && otherOffered.length > 0 && (
+    <div className={cn(!focusedInOther && "border-t border-border", focusedInOther && "border-b border-border")}>
+      <button
+        type="button"
+        onClick={() => setShowOtherGroups((v) => !v)}
+        className="flex w-full items-center justify-between bg-surface-subtle/50 px-4 py-2.5 text-xs font-medium text-secondary hover:bg-surface-subtle hover:text-foreground cursor-pointer transition-colors"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {showOtherGroups ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+          其他学院 / 全校班次（{otherOffered.length} 个）
+        </span>
+        <span className="text-[11px] text-muted">
+          {showOtherGroups ? "收起" : "展开查看"}
+        </span>
+      </button>
+      {showOtherGroups && (
+        <div className="divide-y divide-border/70 border-t border-border/60">
+          {otherOffered.map((oc) => (
+            <OfferedClassCard
+              key={oc.lesson.jxbId}
+              oc={oc}
+              hasJcourseKey={hasJcourseKey}
+              loadingRating={loadingRatingCode === entry.code}
+              highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
+              matchesClickedSlot={Boolean(focusedPattern && timePattern(oc) === focusedPattern)}
+              courseSynced={entry.allCachedCourses.length > 0}
+              isMajorGroup={false}
+              busy={busyJxb !== null}
+              onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
+              onToggleStar={onToggleStar}
+              onOpenCourse={onOpenCourse}
+              onOpenTeacher={onOpenTeacher}
+              onRequestRating={onRequestRating}
+              onHover={(active) => onHoverClass?.(active ? oc : null)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <Card className={cn("flex flex-col overflow-hidden", !inSheet && "max-h-[min(640px,calc(100dvh-4.25rem))]")}>
@@ -1746,7 +1855,10 @@ function CourseSlotInspector({
       </div>
 
       {/* Offered teachers list */}
-      <div className={cn(!inSheet && "min-h-0 flex-1 overflow-y-auto overscroll-contain")}>
+      <div
+        ref={listContainerRef}
+        className={cn(!inSheet && "min-h-0 flex-1 overflow-y-auto overscroll-contain")}
+      >
         {majorOffered.length === 0 && otherOffered.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted">
             {unrecognized
@@ -1759,74 +1871,16 @@ function CourseSlotInspector({
           </div>
         ) : (
           <>
-            {hasGroupSplit && (
-              <div className="bg-accent-soft/35 px-4 py-1.5 text-[11px] font-semibold text-accent border-b border-border/60">
-                本专业推荐班次（{majorOffered.length}）
-              </div>
-            )}
-            <div className="divide-y divide-border/70">
-              {majorOffered.map((oc) => (
-                <OfferedClassCard
-                  key={oc.lesson.jxbId}
-                  oc={oc}
-                  hasJcourseKey={hasJcourseKey}
-                  loadingRating={loadingRatingCode === entry.code}
-                  highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
-                  courseSynced={entry.allCachedCourses.length > 0}
-                  isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
-                  busy={busyJxb !== null}
-                  onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
-                  onToggleStar={onToggleStar}
-                  onOpenCourse={onOpenCourse}
-                  onOpenTeacher={onOpenTeacher}
-                  onRequestRating={onRequestRating}
-                  onHover={(active) => onHoverClass?.(active ? oc : null)}
-                />
-              ))}
-            </div>
-
-            {hasGroupSplit && otherOffered.length > 0 && (
-              <div className="border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setShowOtherGroups((v) => !v)}
-                  className="flex w-full items-center justify-between bg-surface-subtle/50 px-4 py-2.5 text-xs font-medium text-secondary hover:bg-surface-subtle hover:text-foreground cursor-pointer transition-colors"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    {showOtherGroups ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    其他学院 / 全校班次（{otherOffered.length} 个）
-                  </span>
-                  <span className="text-[11px] text-muted">
-                    {showOtherGroups ? "收起" : "展开查看"}
-                  </span>
-                </button>
-                {showOtherGroups && (
-                  <div className="divide-y divide-border/70 border-t border-border/60">
-                    {otherOffered.map((oc) => (
-                      <OfferedClassCard
-                        key={oc.lesson.jxbId}
-                        oc={oc}
-                        hasJcourseKey={hasJcourseKey}
-                        loadingRating={loadingRatingCode === entry.code}
-                        highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
-                        courseSynced={entry.allCachedCourses.length > 0}
-                        isMajorGroup={false}
-                        busy={busyJxb !== null}
-                        onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
-                        onToggleStar={onToggleStar}
-                        onOpenCourse={onOpenCourse}
-                        onOpenTeacher={onOpenTeacher}
-                        onRequestRating={onRequestRating}
-                        onHover={(active) => onHoverClass?.(active ? oc : null)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
+            {focusedInOther ? (
+              <>
+                {otherSection}
+                {majorSection}
+              </>
+            ) : (
+              <>
+                {majorSection}
+                {otherSection}
+              </>
             )}
           </>
         )}
@@ -1840,6 +1894,7 @@ function OfferedClassCard({
   hasJcourseKey = false,
   loadingRating = false,
   highlightRef,
+  matchesClickedSlot = false,
   courseSynced,
   isMajorGroup,
   busy,
@@ -1854,6 +1909,7 @@ function OfferedClassCard({
   hasJcourseKey?: boolean;
   loadingRating?: boolean;
   highlightRef?: React.RefObject<HTMLDivElement | null>;
+  matchesClickedSlot?: boolean;
   courseSynced: boolean;
   isMajorGroup: boolean;
   busy: boolean;
@@ -1875,7 +1931,9 @@ function OfferedClassCard({
       onMouseLeave={() => onHover?.(false)}
       className={cn(
         "p-3.5 transition-colors hover:bg-surface-subtle/55",
-        highlightRef && "bg-accent-soft ring-2 ring-inset ring-accent",
+        highlightRef
+          ? "bg-accent-soft ring-2 ring-inset ring-accent"
+          : matchesClickedSlot && "bg-accent-soft/45 ring-1 ring-inset ring-accent/45",
         oc.picked && "bg-accent-soft/45"
       )}
     >
@@ -1897,6 +1955,7 @@ function OfferedClassCard({
               </span>
             )}
             {isMajorGroup && <Badge tone="accent">本专业</Badge>}
+            {matchesClickedSlot && !oc.picked && <Badge tone="warn">所点时段</Badge>}
             {course?.mainTeacher?.title && (
               <span className="text-[11px] text-muted">{course.mainTeacher.title}</span>
             )}

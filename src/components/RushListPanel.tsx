@@ -431,8 +431,8 @@ export function RushListPanel({
       {/* Header Controls */}
       <Card className="p-3 md:p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[200px]">
-            <div className="relative flex-1 max-w-xs">
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto sm:flex-1 sm:min-w-[200px]">
+            <div className="relative w-full sm:flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <Input
                 value={query}
@@ -720,7 +720,7 @@ export function RushListPanel({
                             : undefined
                         }
                         className={cn(
-                          "group/row relative flex flex-wrap items-center justify-between gap-2 px-2.5 py-2.5 text-xs",
+                          "group/row relative flex flex-col gap-2 px-2.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between",
                           !isDraggingSelf &&
                             "transition-[transform,background-color,box-shadow] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)]",
                           isPreviewFirst && !isDraggingSelf && "bg-accent-soft/20",
@@ -729,7 +729,7 @@ export function RushListPanel({
                             "z-20 rounded-xl bg-surface ring-2 ring-accent/55 shadow-[0_12px_30px_rgba(32,30,28,0.16)] dark:shadow-[0_14px_32px_rgba(0,0,0,0.5)] cursor-grabbing"
                         )}
                       >
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <div className="flex w-full items-start gap-2 min-w-0 sm:w-auto sm:flex-1">
                           <span
                             data-drag-handle={canDragRow ? "true" : undefined}
                             className={cn(
@@ -804,7 +804,7 @@ export function RushListPanel({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        <div className="flex w-full flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2 pl-6 sm:w-auto sm:shrink-0 sm:border-t-0 sm:pt-0 sm:pl-0">
                           {course && onOpenCourse ? (
                             <Button
                               size="sm"

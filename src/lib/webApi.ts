@@ -755,13 +755,15 @@ async function fetchJson<T>(
   url: string,
   signal?: AbortSignal,
   cache?: RequestCache,
-  extra?: { headers?: HeadersInit; redirect?: RequestRedirect }
+  extra?: { headers?: HeadersInit; redirect?: RequestRedirect; timeoutMs?: number; timeoutMessage?: string }
 ): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
-  const timeout = setTimeout(() => controller.abort(new Error("等待时间过长，请稍后再试。")), 8000);
+  const timeoutMs = extra?.timeoutMs ?? 8000;
+  const timeoutMessage = extra?.timeoutMessage ?? "等待时间过长，请稍后再试。";
+  const timeout = setTimeout(() => controller.abort(new Error(timeoutMessage)), timeoutMs);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
@@ -802,7 +804,7 @@ const inflightJcourse = new Map<string, InflightJcourseEntry>();
 async function fetchJcourseJson<T>(
   path: string,
   signal?: AbortSignal,
-  overrideKey?: { key: string; origin: string }
+  overrideKey?: { key: string; origin: string; timeoutMs?: number; timeoutMessage?: string }
 ): Promise<T> {
   const url = reviewApiUrl(path);
   const target = serviceUrl(url);
@@ -832,6 +834,8 @@ async function fetchJcourseJson<T>(
     const promise = fetchJson<T>(url, controller.signal, "no-store", {
       headers: { "X-Jcourse-Key": key },
       redirect: "error",
+      timeoutMs: overrideKey?.timeoutMs,
+      timeoutMessage: overrideKey?.timeoutMessage,
     }).finally(() => {
       session.removeEventListener("abort", onSessionAbort);
       if (dedupeKey && inflightJcourse.get(dedupeKey)?.promise === promise) {
@@ -1445,7 +1449,12 @@ export const webApi = {
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const me = await fetchJcourseJson<any>("/api/jcourse/me", signal, { key: trimmed, origin });
+      const me = await fetchJcourseJson<any>("/api/jcourse/me", signal, {
+        key: trimmed,
+        origin,
+        timeoutMs: 18000,
+        timeoutMessage: "连接超时，当前网络较慢或服务繁忙，请稍后重试（这不代表访问码无效）。",
+      });
       if (signal?.aborted || attempt !== validationAttempt || origin !== communityOrigin() ||
           previousKey !== localStorage.getItem(LS_JCOURSE_KEY)) {
         throw new Error("连接设置已更改，请重新验证。");

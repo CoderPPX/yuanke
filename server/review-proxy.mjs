@@ -308,7 +308,7 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     if (req.method === 'OPTIONS') {
       const method = req.headers['access-control-request-method'];
       if (method && method !== 'GET' && method !== 'OPTIONS') return send(res, error(405, '只支持 GET 和 OPTIONS'));
-      res.writeHead(204, { 'Access-Control-Max-Age': '600' });
+      res.writeHead(204, { 'Access-Control-Max-Age': '86400' });
       return res.end();
     }
     const url = new URL(req.url, 'http://localhost');

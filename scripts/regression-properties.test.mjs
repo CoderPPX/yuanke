@@ -18,6 +18,7 @@ import {
   buildScheduleGridBlocks,
   conflictsWithHoveredBlock,
   conflictsWithHoveredStack,
+  focusForBlock,
   getConflictingCodesFor,
   layoutDayBlocks,
   layoutDayItems,
@@ -1333,4 +1334,228 @@ test("property: hover spotlight matches all own sessions inside stacks and NEVER
       `trial ${trial}: stack conflict must equal includeFixedCollision (${includeFixedCollision})`
     );
   }
+});
+
+// =============================================================================
+// Property 23 (B1-HOVER-02): Timetable card CSS lives in @layer components so
+// Tailwind v4 utility rings (ring-2 ring-bad / ring-foreground) are NEVER shadowed
+// =============================================================================
+test("property: .course-card-picked and sibling card rules are inside @layer components so ring-bad renders on picked cards", () => {
+  const css = fs.readFileSync(path.join(ROOT, "src/index.css"), "utf8");
+  const layerMatch = css.match(/@layer\s+components\s*\{([\s\S]*)\}/);
+  assert.ok(layerMatch, "src/index.css must declare @layer components");
+  const layerBody = layerMatch[1];
+  for (const selector of [
+    ".course-card-picked",
+    ".course-card-pending",
+    ".course-card-conflict",
+    ".course-stack-split",
+    ".course-card-selected",
+  ]) {
+    assert.ok(layerBody.includes(selector), `${selector} must live inside @layer components`);
+  }
+  const outsideLayer = css.replace(layerMatch[0], "");
+  assert.ok(
+    !outsideLayer.includes(".course-card-picked"),
+    ".course-card-picked must not be declared outside @layer components (unlayered box-shadow breaks Tailwind v4 ring-2 ring-bad)"
+  );
+});
+
+// =============================================================================
+// Property 24 (B1-HOVER-01): Clicking ANY multi_preview option preserves candidateJxbId
+// and own-major classes rank before other-college classes when conflicts tie
+// =============================================================================
+test("property: focusForBlock preserves candidateJxbId for option 1/2 & 2/2 and own-major classes rank first (100 trials)", () => {
+  const rng = createRng(0x61000402);
+  for (let trial = 0; trial < 100; trial++) {
+    const groupName = "2025机械动力类";
+    const otherCls = {
+      picked: false,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: {
+        ...makeLesson("CS0502", `other-${trial}`, [
+          { day: 1, startPeriod: 3, endPeriod: 4, weekMask: 0xffff, weeksText: "1-16周", location: "东中院2-103" },
+        ]),
+        mainTeacher: "潘理",
+        jxbzc: "2025材料科学与工程",
+      },
+    };
+    const majorCls = {
+      picked: false,
+      conflictsWith: [],
+      matchedCourse: null,
+      lesson: {
+        ...makeLesson("CS0502", `major-${trial}`, [
+          { day: 1, startPeriod: 9, endPeriod: 10, weekMask: 0xffff, weeksText: "1-16周", location: "东中院2-303" },
+        ]),
+        mainTeacher: "罗欣剑",
+        jxbzc: `2025工业工程;${groupName}`,
+      },
+    };
+    const offeredClasses = rng.bool(0.5) ? [otherCls, majorCls] : [majorCls, otherCls];
+    const schedule = {
+      watchlistId: `wl-focus-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName,
+      catalogSynced: true,
+      entries: [
+        {
+          code: "CS0502",
+          courseName: "计算机科学导论",
+          credit: 3,
+          department: "计算机学院",
+          courseNature: "必修,限选",
+          pickedJxbId: null,
+          allCachedCourses: [],
+          bestOfferedScore: null,
+          totalReviews: 0,
+          offeredClasses,
+        },
+      ],
+    };
+
+    const blocks = buildScheduleGridBlocks(schedule, null);
+    assert.equal(blocks.length, 2);
+    const opt1 = blocks.find((b) => b.optionIndex === 1);
+    const opt2 = blocks.find((b) => b.optionIndex === 2);
+    assert.ok(opt1 && opt2);
+    // Own-major class ranks as Option 1/2 ahead of other-college class when conflicts tie
+    assert.equal(opt1.candidateJxbId, `major-${trial}`);
+    assert.equal(opt2.candidateJxbId, `other-${trial}`);
+
+    // Clicking Option 1/2 OR Option 2/2 from unfocused state ALWAYS preserves candidateJxbId
+    assert.deepEqual(focusForBlock({ activeCode: null }, opt1), {
+      activeCode: "CS0502",
+      candidateJxbId: `major-${trial}`,
+    });
+    assert.deepEqual(focusForBlock({ activeCode: null }, opt2), {
+      activeCode: "CS0502",
+      candidateJxbId: `other-${trial}`,
+    });
+    // Switching from Option 1/2 to Option 2/2 switches candidateJxbId instead of closing
+    const afterOpt1 = focusForBlock({ activeCode: null }, opt1);
+    assert.deepEqual(focusForBlock(afterOpt1, opt2), {
+      activeCode: "CS0502",
+      candidateJxbId: `other-${trial}`,
+    });
+    // Clicking the same Option 2/2 twice toggles closed
+    const afterOpt2 = focusForBlock(afterOpt1, opt2);
+    assert.deepEqual(focusForBlock(afterOpt2, opt2), {
+      activeCode: null,
+      candidateJxbId: undefined,
+    });
+  }
+});
+
+// =============================================================================
+// Property 25 (B4-VIEW-03): Mobile Rush List stacks actions below teacher details
+// =============================================================================
+test("property: RushListPanel stacks teacher info above action buttons below sm breakpoint", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src/components/RushListPanel.tsx"), "utf8");
+  assert.ok(
+    src.includes("flex flex-col gap-2 px-2.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"),
+    "RushListPanel row must stack vertically on mobile (<640px) to prevent 35px vertical text crushing"
+  );
+  assert.ok(
+    src.includes("relative w-full sm:flex-1 sm:max-w-xs"),
+    "RushListPanel search box must span full width on mobile (<640px)"
+  );
+});
+
+// =============================================================================
+// Property 26 (B2-GE-01): Unconnected Gen-Ed fallback blocks STEM courses even when
+// courseNature is 通识核心课程 / 新生研讨课, while preserving real humanities courses
+// =============================================================================
+test("property: matchesGenedModule excludes STEM gen-ed/seminar courses from humanities & social sciences", () => {
+  const mkLesson = (code, name, courseNature, department = "", note = "") => ({
+    termId: "2026-2027_1",
+    jxbId: `${code}-01`,
+    jxbmc: `${code}-01`,
+    code,
+    name,
+    credit: 2,
+    department,
+    mainTeacher: "测试教师",
+    teachers: "测试教师",
+    scheduleText: "",
+    timeSlots: [],
+    location: "",
+    campus: "闵行",
+    jxbzc: "",
+    courseNature,
+    note,
+    enrolledCount: 0,
+    capacity: 60,
+  });
+
+  const bannedSamples = [
+    mkLesson("MATH1009", "中国传统文化中的数学算法", "通识核心课程", "数学科学学院"),
+    mkLesson("ECOL0102", "农业有害生物防控的基因设计", "新生研讨课", "农业与生物学院", "生态文化"),
+    mkLesson("AE0101", "航空航天技术历史与展望", "新生研讨课", "航空航天学院"),
+  ];
+  for (const mod of ["人文学科", "艺术修养（2022）", "中华优秀传统文化（2022）", "社会科学"]) {
+    for (const sample of bannedSamples) {
+      assert.equal(
+        matchesGenedModule(sample, mod),
+        false,
+        `${sample.code} ${sample.name} (${sample.courseNature}) must be excluded from ${mod}`
+      );
+    }
+  }
+
+  // Genuine humanities / social-science courses must still match
+  assert.equal(
+    matchesGenedModule(mkLesson("HIS1003", "科学技术史", "通识核心课程", "人文学院"), "人文学科"),
+    true
+  );
+  assert.equal(
+    matchesGenedModule(mkLesson("CHN1023", "中国文学与自然科学", "通识核心课程", "人文学院"), "人文学科"),
+    true
+  );
+  assert.equal(
+    matchesGenedModule(mkLesson("PHIL1504", "科学哲学", "限选", "人文学院"), "人文学科"),
+    true
+  );
+  assert.equal(
+    matchesGenedModule(mkLesson("MUSI1001", "交响音乐鉴赏", "通识核心课程", "人文学院"), "艺术修养（2022）"),
+    true
+  );
+  assert.equal(
+    matchesGenedModule(mkLesson("LAW1003", "刑法与生活", "通识核心课程", "凯原法学院"), "社会科学"),
+    true
+  );
+});
+
+// =============================================================================
+// Property 27 (B4-BYOK-LIVE-01): Key verification tolerates slow cold-start networks
+// and never conflates timeout with invalid credentials
+// =============================================================================
+test("property: BYOK key verification uses >=15s timeout, clear non-auth timeout copy, and >=1h CORS preflight cache", () => {
+  const webApiSrc = fs.readFileSync(path.join(ROOT, "src/lib/webApi.ts"), "utf8");
+  const timeoutMatch = webApiSrc.match(/timeoutMs:\s*(\d+)/);
+  assert.ok(timeoutMatch && Number(timeoutMatch[1]) >= 15000, "saveJcourseKey timeoutMs must be >= 15000ms");
+  assert.ok(
+    webApiSrc.includes("这不代表访问码无效"),
+    "BYOK timeout message must explicitly clarify that timeout does not mean the key is invalid"
+  );
+  const proxySrc = fs.readFileSync(path.join(ROOT, "server/review-proxy.mjs"), "utf8");
+  const maxAgeMatch = proxySrc.match(/Access-Control-Max-Age['"]:\s*['"](\d+)['"]/);
+  assert.ok(maxAgeMatch && Number(maxAgeMatch[1]) >= 3600, "review-proxy CORS Max-Age must be >= 3600s");
+});
+
+// =============================================================================
+// Property 28 (B1-LANDING-01): Mobile landing page keeps 01-04 act numbers & 闵行校区 visible
+// =============================================================================
+test("property: landing page retains 01-04 stage numbers and 闵行校区 on 390px mobile", () => {
+  const html = fs.readFileSync(path.join(ROOT, "server/landing/index.html"), "utf8");
+  assert.ok(
+    !/\.act-num\s*\{\s*display:\s*none/.test(html),
+    "server/landing/index.html must not hide .act-num on mobile"
+  );
+  assert.ok(
+    html.includes('<span class="win-foot-campus">闵行校区</span>'),
+    "server/landing/index.html must show 闵行校区 in mobile stage footer"
+  );
 });
