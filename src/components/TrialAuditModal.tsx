@@ -114,8 +114,10 @@ export function TrialAuditModal({
     }
   }, [open, watchlistId]);
 
+  const auditLoaded = snapshotQuery.isSuccess && auditQuery.isSuccess;
+
   React.useEffect(() => {
-    if (!open || !watchlistId) return;
+    if (!open || !watchlistId || !auditLoaded) return;
     if (draftDirtyRef.current) return;
     if (auditQuery.data) {
       setDraftAudit(auditQuery.data);
@@ -130,7 +132,35 @@ export function TrialAuditModal({
     } else {
       setDraftAudit(null);
     }
-  }, [open, watchlistId, auditQuery.data, snapshotQuery.data]);
+  }, [open, watchlistId, auditLoaded, auditQuery.data, snapshotQuery.data]);
+
+  const missingSnapshotCodes = React.useMemo(() => {
+    if (!snapshotQuery.data || !schedule) return [] as string[];
+    const present = new Set(schedule.entries.map((e) => e.code));
+    return snapshotQuery.data.entries
+      .map((e) => e.code)
+      .filter((code) => !present.has(code));
+  }, [snapshotQuery.data, schedule]);
+
+  const removedLessonsQuery = useQuery({
+    queryKey: [
+      "audit-removed-lessons",
+      snapshotQuery.data?.termId ?? "",
+      missingSnapshotCodes.join(","),
+    ],
+    queryFn: async () => {
+      const termId = snapshotQuery.data?.termId;
+      if (!termId || missingSnapshotCodes.length === 0) return {};
+      const entries = await Promise.all(
+        missingSnapshotCodes.map(async (code) => {
+          const res = await api.queryCatalogLessons({ termId, code, limit: 200 });
+          return [code, res.items] as const;
+        })
+      );
+      return Object.fromEntries(entries);
+    },
+    enabled: open && Boolean(snapshotQuery.data?.termId) && missingSnapshotCodes.length > 0,
+  });
 
   const sameTermPlans = React.useMemo(
     () =>
@@ -264,7 +294,7 @@ export function TrialAuditModal({
   };
 
   const handleSaveAuditOnly = async () => {
-    if (!draftAudit) return;
+    if (!draftAudit || !auditLoaded) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -280,12 +310,14 @@ export function TrialAuditModal({
   };
 
   const handleApplyAudit = async () => {
-    if (!draftAudit || !watchlistId) return;
+    if (!draftAudit || !watchlistId || !auditLoaded) return;
     setBusy(true);
     setMessage(null);
     try {
-      await api.saveLotteryAudit(draftAudit);
-      const res = await api.applyLotteryAuditToPlan(watchlistId, { addDroppedToRush });
+      const res = await api.applyLotteryAuditToPlan(watchlistId, {
+        addDroppedToRush,
+        audit: draftAudit,
+      });
       draftDirtyRef.current = false;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["lottery-audit", watchlistId] }),
@@ -470,7 +502,10 @@ export function TrialAuditModal({
                     const item = draftAudit?.items[entry.code];
                     const status: LotteryAuditStatus = item?.status ?? "unreviewed";
                     const liveEntry = schedule.entries.find((e) => e.code === entry.code);
-                    const offered = liveEntry?.offeredClasses ?? [];
+                    const offeredLessons = liveEntry
+                      ? liveEntry.offeredClasses.map((oc) => oc.lesson)
+                      : (removedLessonsQuery.data?.[entry.code] ?? []);
+                    const editDisabled = busy || !auditLoaded;
                     return (
                       <div key={entry.code} className="p-3 space-y-2">
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -491,7 +526,7 @@ export function TrialAuditModal({
                               <button
                                 key={opt.id}
                                 type="button"
-                                disabled={busy}
+                                disabled={editDisabled}
                                 onClick={() => setCourseStatus(entry.code, opt.id, item?.actualJxbId)}
                                 className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                                   status === opt.id
@@ -511,19 +546,19 @@ export function TrialAuditModal({
                           </div>
                         </div>
 
-                        {status === "switched" && offered.length > 0 && (
+                        {status === "switched" && offeredLessons.length > 0 && (
                           <div className="flex items-center gap-2 pt-0.5">
                             <span className="shrink-0 text-[11px] text-muted">实际选中的班：</span>
                             <Select
                               value={item?.actualJxbId ?? ""}
-                              disabled={busy}
+                              disabled={editDisabled}
                               onChange={(e) => setCourseStatus(entry.code, "switched", e.target.value || null)}
                               className="h-8 text-xs"
                             >
                               <option value="">请选择实际班次…</option>
-                              {offered.map((oc) => (
-                                <option key={oc.lesson.jxbId} value={oc.lesson.jxbId}>
-                                  {oc.lesson.mainTeacher || oc.lesson.teachers || "待定"} · {oc.lesson.scheduleText || oc.lesson.jxbmc}
+                              {offeredLessons.map((lesson) => (
+                                <option key={lesson.jxbId} value={lesson.jxbId}>
+                                  {lesson.mainTeacher || lesson.teachers || "待定"} · {lesson.scheduleText || lesson.jxbmc}
                                 </option>
                               ))}
                             </Select>

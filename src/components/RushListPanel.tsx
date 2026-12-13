@@ -34,6 +34,7 @@ import { ActionTooltip, Badge, Button, Card, Input } from "@/components/ui/primi
 import { RatingBadge } from "@/components/RatingBadge";
 
 interface ActiveDragState {
+  pointerId: number;
   code: string;
   fromIdx: number;
   overIdx: number;
@@ -73,7 +74,8 @@ export function RushListPanel({
   const [addingCourseOpen, setAddingCourseOpen] = React.useState(false);
   const [drag, setDrag] = React.useState<ActiveDragState | null>(null);
   const dragRef = React.useRef<ActiveDragState | null>(null);
-  dragRef.current = drag;
+  const dragCleanupRef = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => () => { dragCleanupRef.current?.(); }, []);
   const listRefs = React.useRef<Map<string, HTMLOListElement>>(new Map());
 
   const rushQuery = useQuery({
@@ -100,17 +102,19 @@ export function RushListPanel({
   const rushReady = rushQuery.isSuccess && Boolean(rushQuery.data);
 
   const persistRush = React.useCallback(
-    async (next: RushPlanState) => {
-      if (!rushReady) return;
+    async (next: RushPlanState): Promise<boolean> => {
+      if (!rushReady) return false;
       setSaveError(null);
       queryClient.setQueryData(["rush-plan", schedule.watchlistId, schedule.termId], next);
       try {
         await api.saveRushPlan({ ...next, updatedAt: new Date().toISOString() });
+        return true;
       } catch (e) {
         setSaveError(extractErrorMessage(e));
         await queryClient.invalidateQueries({
           queryKey: ["rush-plan", schedule.watchlistId, schedule.termId],
         });
+        return false;
       }
     },
     [rushReady, queryClient, schedule.watchlistId, schedule.termId]
@@ -183,11 +187,12 @@ export function RushListPanel({
       lockedFirst: boolean,
       explicitlyPromotedFirst = false
     ) => {
-      await persistRush({
+      const saved = await persistRush({
         ...rushState,
         courseOrder: orderedCodes,
         classRanks: { ...rushState.classRanks, [code]: nextIds },
       });
+      if (!saved) return;
       const sync = computeFirstChoicePickSync(
         prevPickedJxbId,
         nextIds,
@@ -279,6 +284,9 @@ export function RushListPanel({
     const items = Array.from(ol.children) as HTMLElement[];
     if (items.length !== rankedIds.length) return;
     const rowHeights = items.map((el) => el.getBoundingClientRect().height);
+    const activePointerId = e.pointerId;
+    const captureEl = e.currentTarget;
+    dragCleanupRef.current?.();
     const startY = e.clientY;
     let activated = false;
 
@@ -307,14 +315,17 @@ export function RushListPanel({
     };
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
       const dy = ev.clientY - startY;
       if (!activated) {
         if (Math.abs(dy) < 4) return;
         activated = true;
+        try { captureEl.setPointerCapture(activePointerId); } catch { /* ignore */ }
       }
       ev.preventDefault();
       const overIdx = computeOverIdx(dy);
-      setDrag({
+      const nextDrag: ActiveDragState = {
+        pointerId: activePointerId,
         code: entry.code,
         fromIdx,
         overIdx,
@@ -324,23 +335,41 @@ export function RushListPanel({
         lockedFirst,
         rankedIds,
         prevPickedJxbId: entry.pickedJxbId,
-      });
+      };
+      dragRef.current = nextDrag;
+      setDrag(nextDrag);
     };
 
-    const finish = (cancelled: boolean) => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      try {
+        if (captureEl.hasPointerCapture?.(activePointerId)) {
+          captureEl.releasePointerCapture(activePointerId);
+        }
+      } catch { /* ignore */ }
+      if (dragCleanupRef.current === detach) dragCleanupRef.current = null;
+    };
+
+    const finish = (cancelled: boolean, endClientY?: number) => {
+      detach();
       const current = dragRef.current;
+      dragRef.current = null;
       setDrag(null);
-      if (!cancelled && activated && current && current.overIdx !== current.fromIdx) {
+      if (cancelled || !activated || !current) return;
+      const finalOverIdx =
+        typeof endClientY === "number"
+          ? computeOverIdx(endClientY - startY)
+          : current.overIdx;
+      if (finalOverIdx !== current.fromIdx) {
         const nextIds = reorderRankedIds(
           current.rankedIds,
           current.fromIdx,
-          current.overIdx,
+          finalOverIdx,
           current.lockedFirst
         );
-        const promotedFirst = current.overIdx === 0 || current.fromIdx === 0;
+        const promotedFirst = finalOverIdx === 0 || current.fromIdx === 0;
         void commitClassRanks(
           current.code,
           nextIds,
@@ -351,9 +380,20 @@ export function RushListPanel({
       }
     };
 
-    const onUp = () => finish(false);
-    const onCancel = () => finish(true);
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      finish(false, ev.clientY);
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      finish(true);
+    };
 
+    dragCleanupRef.current = () => {
+      detach();
+      dragRef.current = null;
+      setDrag(null);
+    };
     window.addEventListener("pointermove", onMove, { passive: false });
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);

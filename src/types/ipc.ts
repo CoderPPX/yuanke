@@ -442,6 +442,7 @@ export interface RushPlanState {
 
 export interface LotteryAuditOptions {
   addDroppedToRush?: boolean;
+  audit?: LotteryAuditState;
 }
 
 export interface LotteryAuditResult {

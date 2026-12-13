@@ -806,6 +806,8 @@ pub struct RushPlanState {
 #[serde(rename_all = "camelCase")]
 pub struct LotteryAuditOptions {
     pub add_dropped_to_rush: Option<bool>,
+    #[serde(default)]
+    pub audit: Option<LotteryAuditState>,
 }
 
 #[derive(Serialize)]

@@ -255,3 +255,16 @@ test("invalid KV catalog rows never enter the edge cache", async t => {
   assert.equal(put.mock.callCount(), 0);
   assert.equal(upstream.mock.callCount(), 10);
 });
+
+test("upstream 429 with empty JSON body preserves HTTP 429 and Retry-After instead of 503", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response("", {
+    status: 429,
+    headers: { "Content-Type": "application/json", "Retry-After": "30" },
+  }));
+  const response = await worker.fetch(new Request(base + "jcourse/me", {
+    headers: { "X-Jcourse-Key": "fixture-private" },
+  }), {}, {});
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "30");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+});

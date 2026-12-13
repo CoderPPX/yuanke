@@ -132,7 +132,10 @@ export function ScheduleToolsModal({
   const [catalogLoading, setCatalogLoading] = React.useState(false);
   const catalogReqSeqRef = React.useRef(0);
   const [error, setError] = React.useState<string | null>(null);
-  const [addedCodes, setAddedCodes] = React.useState<Set<string>>(new Set());
+  const [addedPickByCode, setAddedPickByCode] = React.useState<Record<string, string>>({});
+  React.useEffect(() => {
+    setAddedPickByCode({});
+  }, [open, watchlistId, schedule?.termId]);
 
   // Tab 1: Smart Pick filters
   const [genedCategory, setGenedCategory] = React.useState(initialCategory);
@@ -348,10 +351,33 @@ export function ScheduleToolsModal({
     };
   }, [open, tab, genedCategory, hasJcourseKey]);
 
+  const schedulePickedByCode = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of schedule?.entries ?? []) {
+      if (e.pickedJxbId) map.set(e.code, e.pickedJxbId);
+    }
+    return map;
+  }, [schedule?.entries]);
+
+  const isLessonPicked = (lesson: CatalogLesson) => {
+    const activeJxb = addedPickByCode[lesson.code] ?? schedulePickedByCode.get(lesson.code);
+    return activeJxb === lesson.jxbId;
+  };
+
   // Tab 1 filtered lessons (with official category intersection + live ratings)
   const smartPickResults = React.useMemo(() => {
     const q = keyword.trim().toLowerCase();
     const existingCodes = new Set(schedule?.entries.map((e) => e.code) ?? []);
+    const boardExcludingCode = new Map<string, Uint32Array>();
+    const getBoardExcluding = (code: string) => {
+      let cached = boardExcludingCode.get(code);
+      if (!cached) {
+        const others = (schedule?.entries ?? []).filter((e) => e.code !== code);
+        cached = buildOccupancyBoard(collectOccupiedSlots(others));
+        boardExcludingCode.set(code, cached);
+      }
+      return cached;
+    };
     const targetDay = Number(dayFilter);
     const band = PERIOD_BANDS.find((b) => b.value === periodBand) ?? PERIOD_BANDS[0];
 
@@ -406,7 +432,13 @@ export function ScheduleToolsModal({
       if (avoidEarly8Pick && item.hasEarly8) {
         continue;
       }
-      if (onlyNonConflict && lessonConflictsWithBoard(l, myOccupiedBoard)) continue;
+      if (onlyNonConflict) {
+        const board =
+          genedCategory === "__PE__" && existingCodes.has(l.code)
+            ? getBoardExcluding(l.code)
+            : myOccupiedBoard;
+        if (lessonConflictsWithBoard(l, board)) continue;
+      }
       if (q && !item.searchHay.includes(q)) continue;
 
       const exactBand =
@@ -496,7 +528,7 @@ export function ScheduleToolsModal({
         }
         await api.setWatchlistPick(watchlistId, lesson.code, targetTerm, lesson.jxbId);
       }
-      setAddedCodes((prev) => new Set(prev).add(lesson.jxbId));
+      setAddedPickByCode((prev) => ({ ...prev, [lesson.code]: lesson.jxbId }));
       await onApplied();
       if (hasJcourseKey && !viewSignal.current?.aborted) {
         void api.syncWatchlistCodes(watchlistId, [lesson.code], false, viewSignal.current, true)
@@ -728,7 +760,7 @@ export function ScheduleToolsModal({
             ) : (
               <div className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
                 {smartPickResults.map(({ lesson: l, matchedCourse }) => {
-                  const added = addedCodes.has(l.jxbId);
+                  const added = isLessonPicked(l);
                   return (
                     <div
                       key={l.jxbId}
@@ -1066,7 +1098,7 @@ export function ScheduleToolsModal({
                   ) : (
                     <div className="max-h-[240px] overflow-y-auto space-y-1.5 pr-1">
                       {buddyRecommendedLessons.map((l) => {
-                        const added = addedCodes.has(l.jxbId);
+                        const added = isLessonPicked(l);
                         return (
                           <div
                             key={l.jxbId}

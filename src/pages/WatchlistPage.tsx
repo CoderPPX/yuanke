@@ -48,6 +48,7 @@ import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 import { TimetableExportButtons } from "@/components/TimetableExportButtons";
 import type { ImportTab } from "@/components/ImportWatchlistDialog";
 import type { ScheduleToolTab } from "@/components/ScheduleToolsModal";
+import type { RemovedCourseSnapshot } from "@/components/OverlapGuideInspector";
 
 const loadImportWatchlistDialog = () =>
   import("@/components/ImportWatchlistDialog").then(m => ({ default: m.ImportWatchlistDialog }));
@@ -404,15 +405,24 @@ export function WatchlistPage({
       // Keep Rush List #1 first choice synchronized whenever the user picks a class on the timetable
       if (jxbId) {
         try {
+          const prevPicked = schedule.entries.find((e) => e.code === code)?.pickedJxbId ?? null;
           const rush = await api.getRushPlan(activeWatchlistId, schedule.termId);
           const existing = rush.classRanks[code];
-          if (existing && existing[0] !== jxbId) {
+          const wasLocked = rush.lockedCodes.includes(code);
+          const rankChanged = existing ? existing[0] !== jxbId : false;
+          const shouldUnlock = wasLocked && (prevPicked !== jxbId || rankChanged);
+          if (rankChanged || shouldUnlock) {
             await api.saveRushPlan({
               ...rush,
-              classRanks: {
-                ...rush.classRanks,
-                [code]: [jxbId, ...existing.filter((id) => id !== jxbId)],
-              },
+              classRanks: existing
+                ? {
+                    ...rush.classRanks,
+                    [code]: [jxbId, ...existing.filter((id) => id !== jxbId)],
+                  }
+                : rush.classRanks,
+              lockedCodes: shouldUnlock
+                ? rush.lockedCodes.filter((c) => c !== code)
+                : rush.lockedCodes,
               updatedAt: new Date().toISOString(),
             });
             await queryClient.invalidateQueries({ queryKey: ["rush-plan"] });
@@ -460,15 +470,61 @@ export function WatchlistPage({
       await refreshAll();
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
+      throw e;
     }
   };
-  const handleRestoreCodes = async (codes: string[]) => {
-    if (!activeWatchlistId || codes.length === 0) return;
+  const handleRestoreCodes = async (snapshots: RemovedCourseSnapshot[]) => {
+    if (!activeWatchlistId || snapshots.length === 0) return;
     try {
-      await api.addCodesToWatchlist(activeWatchlistId, codes);
+      await api.addCodesToWatchlist(
+        activeWatchlistId,
+        snapshots.map((s) => s.code)
+      );
+      if (schedule?.termId) {
+        for (const s of snapshots) {
+          if (s.pickedJxbId) {
+            await api.setWatchlistPick(activeWatchlistId, s.code, schedule.termId, s.pickedJxbId);
+          }
+        }
+        const hasRush = snapshots.some(
+          (s) =>
+            s.rushClassRanks ||
+            s.rushOrderIdx !== undefined ||
+            s.rushLocked ||
+            s.rushDone ||
+            s.rushExcluded
+        );
+        if (hasRush) {
+          const rush = await api.getRushPlan(activeWatchlistId, schedule.termId);
+          const nextOrder = [...rush.courseOrder];
+          const nextRanks = { ...rush.classRanks };
+          const nextLocked = new Set(rush.lockedCodes);
+          const nextDone = new Set(rush.doneCodes);
+          const nextExcluded = new Set(rush.excludedCodes ?? []);
+          for (const s of snapshots) {
+            if (s.rushClassRanks) nextRanks[s.code] = [...s.rushClassRanks];
+            if (s.rushOrderIdx !== undefined && !nextOrder.includes(s.code)) {
+              nextOrder.splice(Math.min(s.rushOrderIdx, nextOrder.length), 0, s.code);
+            }
+            if (s.rushLocked) nextLocked.add(s.code);
+            if (s.rushDone) nextDone.add(s.code);
+            if (s.rushExcluded) nextExcluded.add(s.code);
+          }
+          await api.saveRushPlan({
+            ...rush,
+            courseOrder: nextOrder,
+            classRanks: nextRanks,
+            lockedCodes: [...nextLocked],
+            doneCodes: [...nextDone],
+            excludedCodes: [...nextExcluded],
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
       await refreshAll();
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
+      throw e;
     }
   };
   const toggleGroupExpand = (code: string) => {

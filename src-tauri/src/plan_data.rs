@@ -272,13 +272,42 @@ impl Db {
         Ok(state)
     }
 
+    #[cfg(test)]
     pub fn apply_lottery_audit_to_plan(
         &mut self,
         id: &str,
         add_dropped: bool,
     ) -> Result<LotteryAuditResult> {
+        self.apply_lottery_audit_to_plan_with_draft(id, add_dropped, None)
+    }
+
+    pub fn apply_lottery_audit_to_plan_with_draft(
+        &mut self,
+        id: &str,
+        add_dropped: bool,
+        draft: Option<LotteryAuditState>,
+    ) -> Result<LotteryAuditResult> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let state = audit(&tx, id)?.ok_or(AppError::Input("尚未保存海选核对结果。"))?;
+        let state = if let Some(mut incoming) = draft {
+            if incoming.watchlist_id != id {
+                return Err(AppError::Input("海选核对方案不匹配。"));
+            }
+            checked_term(&tx, &incoming.watchlist_id, Some(&incoming.term_id))?;
+            let mut valid_codes = plan_codes(&tx, id)?;
+            if let Some(snap) = snapshot(&tx, id)? {
+                for entry in snap.entries {
+                    valid_codes.insert(entry.code);
+                }
+            }
+            if incoming.items.keys().any(|c| !valid_codes.contains(c)) {
+                return Err(AppError::Input("海选核对课号无效。"));
+            }
+            incoming.updated_at = now();
+            put_audit(&tx, &incoming)?;
+            incoming
+        } else {
+            audit(&tx, id)?.ok_or(AppError::Input("尚未保存海选核对结果。"))?
+        };
         let term = checked_term(&tx, id, Some(&state.term_id))?;
         let mut rush = rush(&tx, id, &term)?;
         let mut switched_count = 0;

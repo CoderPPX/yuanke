@@ -285,3 +285,71 @@ test("课程详情在评价接口报错时仍独立返回趋势图，且海选�
   assert.equal(detail.trends[0].avg, 4.8);
   assert.ok(detail.reviewError);
 });
+
+test("审计回归：原子应用核对草稿、重复专业名去重、并发同步时间戳保留、中止后同 tick 重试成功", async t => {
+  const id = await create([code, "B"]);
+  const cat = store("catalog_terms").get(termId);
+  const dupTerm = "2027-2028_1";
+  store("catalog_terms").set(dupTerm, {
+    ...structuredClone(cat),
+    termId: dupTerm,
+    lessons: [
+      { ...cat.lessons[0], jxbId: "d1", code, courseNature: "必修", jxbzc: "2024重复专业；2024重复专业" },
+    ],
+  });
+  // #12: duplicate group names in jxbzc must deduplicate to 1 lesson / 1 course
+  const dupGroups = await api.listCatalogGroups(dupTerm, "2024重复专业");
+  assert.equal(dupGroups.length, 1);
+  assert.equal(dupGroups[0].lessonCount, 1);
+  assert.equal(dupGroups[0].courseCount, 1);
+
+  // #10: atomic draft application applies passed draft even if another draft was saved earlier
+  await api.saveLotteryAudit({ watchlistId: id, termId, updatedAt: "", extraCodes: [], items: { [code]: { status: "dropped" } } });
+  const atomicRes = await api.applyLotteryAuditToPlan(id, {
+    addDroppedToRush: true,
+    audit: {
+      watchlistId: id,
+      termId,
+      updatedAt: "",
+      extraCodes: [],
+      items: { [code]: { status: "switched", actualJxbId: "b" } },
+    },
+  });
+  assert.equal(atomicRes.switchedCount, 1);
+  assert.equal((await raw(id)).picks[termId][code], "b");
+
+  // #13: concurrent syncWatchlistCodes preserve both codes in LS_SYNCED_CODES
+  await configureJcourseKey(t, api);
+  ls.delete("yuanke_web_v1:synced_codes");
+  t.mock.method(globalThis, "fetch", async url => {
+    const q = new URL(url, "https://example.test").searchParams.get("q") || "";
+    await new Promise(r => setTimeout(r, q === code ? 20 : 5));
+    return Response.json({ total: 1, items: [{ id: q === code ? 10 : 20, code: q, name: q }] });
+  });
+  const [s1, s2] = await Promise.all([
+    api.syncWatchlistCodes(id, [code], false),
+    api.syncWatchlistCodes(id, ["B"], false),
+  ]);
+  assert.equal(s1.processed, 1);
+  assert.equal(s2.processed, 1);
+  const syncedMap = JSON.parse(ls.get("yuanke_web_v1:synced_codes") || "{}");
+  assert.ok(syncedMap[code] && syncedMap.B, "concurrent sync must keep both synced timestamps");
+
+  // #14: aborting sole subscriber and retrying on the same tick must start a fresh non-aborted request
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+    }
+    return Response.json({ total: 1, items: [{ id: 99, code: "C100", name: "重试成功" }] });
+  });
+  const ctl1 = new AbortController();
+  const req1 = api.searchCourses({ query: "C100", page: 1, pageSize: 20 }, ctl1.signal);
+  ctl1.abort(new DOMException("cancel", "AbortError"));
+  const req2 = api.searchCourses({ query: "C100", page: 1, pageSize: 20 });
+  await assert.rejects(req1, { name: "AbortError" });
+  const res2 = await req2;
+  assert.equal(calls, 2);
+  assert.equal(res2.items[0].name, "重试成功");
+});

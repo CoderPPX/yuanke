@@ -34,7 +34,12 @@ import {
   type GridBlock,
 } from "@/lib/timetable";
 import type { ReviewOverlapGroup } from "@/lib/planReview";
-import { OverlapGuideInspector, type GuideUndoStep } from "@/components/OverlapGuideInspector";
+import { api } from "@/lib/tauri";
+import {
+  OverlapGuideInspector,
+  type GuideUndoStep,
+  type RemovedCourseSnapshot,
+} from "@/components/OverlapGuideInspector";
 import { cn } from "@/lib/utils";
 import { isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
 import type {
@@ -99,7 +104,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   guideRequestSeq?: number;
   overlapGroups?: ReviewOverlapGroup[];
   onCloseGuide?: () => void;
-  onRestoreCodes?: (codes: string[]) => Promise<void>;
+  onRestoreCodes?: (snapshots: RemovedCourseSnapshot[]) => Promise<void>;
   onAddCourse?: () => void;
   onPickClass: (code: string, jxbId: string | null) => Promise<void>;
   onToggleStar: (courseId: number) => Promise<void>;
@@ -213,6 +218,11 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   const activeStack = activeStackId ? (stacksById.get(activeStackId) ?? null) : null;
   const activeStackIdRef = React.useRef<string | null>(null);
   activeStackIdRef.current = activeStackId;
+  React.useEffect(() => {
+    if (activeStackId && !stacksById.has(activeStackId)) {
+      setActiveStackId(null);
+    }
+  }, [activeStackId, stacksById]);
   const guideActive = Boolean(guideOpen && !activeEntry && !activeStack);
   const pendingGuideGroups = React.useMemo(() => {
     if (guideSkippedIds.length === 0) return overlapGroups;
@@ -234,6 +244,28 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     if (guideBusy || targets.length === 0) return;
     setGuideBusy(true);
     try {
+      let rush: Awaited<ReturnType<typeof api.getRushPlan>> | null = null;
+      if (schedule.termId) {
+        try {
+          rush = await api.getRushPlan(schedule.watchlistId, schedule.termId);
+        } catch {
+          rush = null;
+        }
+      }
+      const entryByCode = new Map(schedule.entries.map((e) => [e.code, e]));
+      const snapshots: RemovedCourseSnapshot[] = targets.map((code) => {
+        const ent = entryByCode.get(code);
+        const orderIdx = rush ? rush.courseOrder.indexOf(code) : -1;
+        return {
+          code,
+          pickedJxbId: ent?.pickedJxbId ?? null,
+          rushClassRanks: rush?.classRanks[code] ? [...rush.classRanks[code]] : undefined,
+          rushOrderIdx: orderIdx >= 0 ? orderIdx : undefined,
+          rushLocked: rush?.lockedCodes.includes(code) || undefined,
+          rushDone: rush?.doneCodes.includes(code) || undefined,
+          rushExcluded: rush?.excludedCodes?.includes(code) || undefined,
+        };
+      });
       if (onRemoveCodes) {
         await onRemoveCodes(targets);
       } else {
@@ -241,7 +273,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       }
       setGuideUndoStack((prev) => [
         ...prev.slice(-29),
-        { kind: "choose", groupId, keptCode: keepCode, removedCodes: targets },
+        { kind: "choose", groupId, keptCode: keepCode, removedCodes: targets, snapshots },
       ]);
     } finally {
       setGuideBusy(false);
@@ -264,7 +296,10 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       if (last.kind === "keep_all") {
         setGuideSkippedIds((prev) => prev.filter((id) => id !== last.groupId));
       } else if (last.removedCodes.length > 0 && onRestoreCodes) {
-        await onRestoreCodes(last.removedCodes);
+        const snaps =
+          last.snapshots ??
+          last.removedCodes.map((code) => ({ code, pickedJxbId: null }));
+        await onRestoreCodes(snaps);
       }
       setGuideUndoStack((prev) => prev.slice(0, -1));
     } finally {
@@ -773,14 +808,14 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           key={pIdx}
                           type="button"
                           onClick={() => {
-                            if (activeCode || activeStackId) {
+                            if (activeCode || activeStack) {
                               closeInspector();
                               return;
                             }
                             onBrowseSlot?.(dayNum, pIdx + 1);
                           }}
                           title={
-                            activeCode || activeStackId
+                            activeCode || activeStack
                               ? "点击空白格取消聚焦"
                               : onBrowseSlot
                                 ? `查找${DAYS[dayIdx]}第 ${pIdx + 1} 节附近课程`
@@ -789,11 +824,11 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           style={{ height: `${ROW_HEIGHT}px` }}
                           className={cn(
                             "group/cell relative flex w-full items-center justify-center border-b border-border/50 text-left transition-colors",
-                            (onBrowseSlot || activeCode || activeStackId) && "hover:bg-accent-soft/35 cursor-pointer",
+                            (onBrowseSlot || activeCode || activeStack) && "hover:bg-accent-soft/35 cursor-pointer",
                             (pIdx === 3 || pIdx === 7 || pIdx === 9) && "period-band-divider"
                           )}
                         >
-                          {!activeCode && !activeStackId && onBrowseSlot && (
+                          {!activeCode && !activeStack && onBrowseSlot && (
                             <span className="pointer-events-none select-none text-[10px] font-medium text-accent/70 opacity-0 transition-opacity duration-150 group-hover/cell:opacity-100">
                               + 挑通识
                             </span>
@@ -994,7 +1029,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           !isHoverActive &&
                           guideHighlightCodes.size === 0 &&
                           ((activeCode !== null && !isSelected && !block.hasConflict) ||
-                            (activeStackId !== null && !block.hasConflict));
+                            (activeStack !== null && !block.hasConflict));
                         const colorIdx = colors.get(block.code) ?? 0;
                         const widthPct = 100 / block.colCount;
                         const leftPct = block.colIndex * widthPct;
@@ -1540,16 +1575,22 @@ function CourseSlotInspector({
   const unrecognized = canIdentifyCodes && isUnrecognizedCourse(entry);
   const [onlyNonConflicting, setOnlyNonConflicting] = React.useState(false);
   const [showOtherGroups, setShowOtherGroups] = React.useState(false);
-
-  React.useEffect(() => {
-    setShowOtherGroups(false);
-  }, [entry.code]);
+  const prevCodeRef = React.useRef<string | null>(null);
 
   React.useLayoutEffect(() => {
+    const codeChanged = prevCodeRef.current !== entry.code;
+    prevCodeRef.current = entry.code;
     const target = entry.offeredClasses.find(c => c.lesson.jxbId === focus.candidateJxbId);
-    if (!target) return;
-    if (target.conflictsWith.length) setOnlyNonConflicting(false);
-    if (groupName && !matchesGroupName(target.lesson.jxbzc, groupName)) setShowOtherGroups(true);
+    if (target) {
+      if (target.conflictsWith.length) setOnlyNonConflicting(false);
+      if (groupName && !matchesGroupName(target.lesson.jxbzc, groupName)) {
+        setShowOtherGroups(true);
+        return;
+      }
+    }
+    if (codeChanged) {
+      setShowOtherGroups(false);
+    }
   }, [entry, focus, groupName]);
 
   const highlighted = React.useRef<HTMLDivElement>(null);

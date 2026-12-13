@@ -2469,6 +2469,20 @@ mod tests {
             db.get_rush_plan(&copy.id, None).unwrap().watchlist_id,
             copy.id
         );
+        // Atomic draft apply overrides stale saved audit in one transaction
+        let draft: crate::models::LotteryAuditState = serde_json::from_value(json!({
+            "watchlistId": id,
+            "termId": TERM,
+            "updatedAt": "",
+            "items": { "A": { "status": "switched", "actualJxbId": "a" } },
+            "extraCodes": []
+        }))
+        .unwrap();
+        let atomic = db
+            .apply_lottery_audit_to_plan_with_draft(&id, false, Some(draft))
+            .unwrap();
+        assert_eq!(atomic.switched_count, 1);
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "a");
         assert!(db.get_trial_snapshot(&copy.id).unwrap().is_none());
         let codes = ["A".into(), "B".into()];
         assert!(db.remove_codes(&id, &codes, Some(OTHER_TERM)).is_err());

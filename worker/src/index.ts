@@ -135,7 +135,16 @@ async function community(request: Request, url: URL, signal: AbortSignal): Promi
       return response.ok ? error(503, "上游响应不是有效 JSON，请稍后重试") : upstreamError(response, key);
     }
     const body = await response.text();
-    if (echoesKey(body, JSON.parse(body), key)) return error(502, "暂时无法读取课程数据，请稍后再试");
+    if (!body.trim()) {
+      return response.ok ? error(503, "上游响应不是有效 JSON，请稍后重试") : upstreamError(response, key);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return response.ok ? error(503, "上游响应不是有效 JSON，请稍后重试") : upstreamError(response, key);
+    }
+    if (echoesKey(body, parsed, key)) return error(502, "暂时无法读取课程数据，请稍后再试");
     const headers = retryHeaders(response, key);
     headers.set("Content-Type", "application/json; charset=utf-8");
     return new Response(body, { status: response.status, headers });

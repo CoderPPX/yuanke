@@ -2319,7 +2319,8 @@
       // Zero scroll listeners: IntersectionObserver watches a 1px top sentinel for header state
       if ("IntersectionObserver" in window && topSentinel) {
         new IntersectionObserver(function (entries) {
-          hdr.classList.toggle("scrolled", !entries[0].isIntersecting);
+          var latest = entries[entries.length - 1];
+          if (latest) hdr.classList.toggle("scrolled", !latest.isIntersecting);
         }, { threshold: 0 }).observe(topSentinel);
       }
 
@@ -2476,7 +2477,9 @@
 
       if ("IntersectionObserver" in window && stageSection) {
         new IntersectionObserver(function (entries) {
-          var nowVisible = entries[0].isIntersecting;
+          var latest = entries[entries.length - 1];
+          if (!latest) return;
+          var nowVisible = latest.isIntersecting;
           document.body.classList.toggle("is-scrolled-deep", !nowVisible);
           if (nowVisible === stageVisible) return;
           stageVisible = nowVisible;

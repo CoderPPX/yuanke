@@ -776,11 +776,13 @@ pub async fn apply_lottery_audit_to_plan(
     watchlist_id: String,
     options: Option<LotteryAuditOptions>,
 ) -> Result<LotteryAuditResult, String> {
+    let add_dropped = options
+        .as_ref()
+        .and_then(|o| o.add_dropped_to_rush)
+        .unwrap_or(false);
+    let draft = options.and_then(|o| o.audit);
     Ok(app.db(|db| {
-        db.apply_lottery_audit_to_plan(
-            &watchlist_id,
-            options.and_then(|o| o.add_dropped_to_rush).unwrap_or(false),
-        )
+        db.apply_lottery_audit_to_plan_with_draft(&watchlist_id, add_dropped, draft)
     })?)
 }
 

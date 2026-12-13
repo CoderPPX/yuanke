@@ -12,11 +12,22 @@ import type { ReviewOverlapGroup } from "@/lib/planReview";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 
+export interface RemovedCourseSnapshot {
+  code: string;
+  pickedJxbId: string | null;
+  rushClassRanks?: string[];
+  rushOrderIdx?: number;
+  rushLocked?: boolean;
+  rushDone?: boolean;
+  rushExcluded?: boolean;
+}
+
 export interface GuideUndoStep {
   kind: "choose" | "keep_all";
   groupId: string;
   keptCode?: string;
   removedCodes: string[];
+  snapshots?: RemovedCourseSnapshot[];
 }
 
 export function OverlapGuideInspector({

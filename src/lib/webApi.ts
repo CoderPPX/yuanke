@@ -821,6 +821,10 @@ async function fetchJcourseJson<T>(
   // while respecting individual caller AbortSignals (abort upstream only when all callers cancel).
   const dedupeKey = overrideKey ? "" : `${url}\0${key}`;
   let entry = dedupeKey ? inflightJcourse.get(dedupeKey) : undefined;
+  if (entry && entry.controller.signal.aborted) {
+    inflightJcourse.delete(dedupeKey);
+    entry = undefined;
+  }
   if (!entry) {
     const controller = new AbortController();
     const onSessionAbort = () => controller.abort(session.reason);
@@ -847,6 +851,9 @@ async function fetchJcourseJson<T>(
       signal?.removeEventListener("abort", onCallerAbort);
       entry!.refCount -= 1;
       if (entry!.refCount <= 0) {
+        if (dedupeKey && inflightJcourse.get(dedupeKey) === entry) {
+          inflightJcourse.delete(dedupeKey);
+        }
         entry!.controller.abort(signal?.reason ?? session.reason);
       }
     };
@@ -1018,7 +1025,14 @@ function csvText(text: string): string {
 }
 
 function catalogGroupNames(composition: string): string[] {
-  return composition.split(/[;；]/).map((name) => name.trim()).filter((name) => name && name !== "无");
+  return Array.from(
+    new Set(
+      composition
+        .split(/[;；]/)
+        .map((name) => name.trim())
+        .filter((name) => name && name !== "无")
+    )
+  );
 }
 
 // ---------- Web API Implementation ----------
@@ -1754,6 +1768,21 @@ export const webApi = {
     const cached = await getAllCachedCourses();
     let switchedCount = 0, addedExtraCount = 0, addedToRushCount = 0;
     const saved = await updatePlan(watchlistId, (plan, catalog) => {
+      if (options?.audit) {
+        const incoming = options.audit;
+        if (incoming.watchlistId !== watchlistId) throw new Error("海选核对方案不匹配。");
+        checkTerm(plan, incoming.termId);
+        const validCodes = new Set([
+          ...plan.codes.map(c => c.code),
+          ...(plan.snapshot?.entries.map(e => e.code) ?? []),
+        ]);
+        for (const [code, item] of Object.entries(incoming.items)) {
+          if (!validCodes.has(code) || !["unreviewed", "matched", "switched", "dropped"].includes(item.status)) {
+            throw new Error("海选核对课号或状态无效。");
+          }
+        }
+        plan.audit = { ...incoming, updatedAt: nowIso() };
+      }
       if (!plan.audit) throw new Error("尚未保存海选核对结果。");
       const { termId, items, extraCodes } = plan.audit;
       checkTerm(plan, termId);
@@ -1821,12 +1850,18 @@ export const webApi = {
     const found = list.find((w) => w.id === watchlistId);
     if (!found) throw new Error("方案不存在");
     const targetCodes = codes && codes.length > 0 ? codes : found.codes.map((c) => c.code);
-    let syncedMap: Record<string, number> = {};
-    try {
-      syncedMap = JSON.parse(localStorage.getItem(LS_SYNCED_CODES) || "{}");
-    } catch {
-      syncedMap = {};
-    }
+    const readSyncedMap = (): Record<string, number> => {
+      try {
+        return JSON.parse(localStorage.getItem(LS_SYNCED_CODES) || "{}");
+      } catch {
+        return {};
+      }
+    };
+    const markSyncedCode = (code: string, ts: number) => {
+      const latest = readSyncedMap();
+      latest[code] = ts;
+      localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(latest));
+    };
     const jobId = crypto.randomUUID();
     const job = new AbortController();
     const signal = AbortSignal.any([communitySession.signal, job.signal, ...(caller ? [caller] : [])]);
@@ -1858,7 +1893,8 @@ export const webApi = {
 
     const syncOneCode = async (code: string) => {
       if (signal.aborted || stopDispatch) return;
-      if (!forceRefresh && syncedMap[code] && Date.now() - syncedMap[code] < dayMs) {
+      const currentSynced = readSyncedMap();
+      if (!forceRefresh && currentSynced[code] && Date.now() - currentSynced[code] < dayMs) {
         skippedCached += 1;
         completed += 1;
         emitProgress(code);
@@ -1891,8 +1927,7 @@ export const webApi = {
         }
         if (!signal.aborted) {
           if (matchedAny) {
-            syncedMap[code] = Date.now();
-            localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(syncedMap));
+            markSyncedCode(code, Date.now());
             processed += 1;
           }
           completed += 1;

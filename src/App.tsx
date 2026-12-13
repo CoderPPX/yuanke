@@ -141,6 +141,7 @@ export default function App() {
   } | null>(null);
   const [loadingRatingCode, setLoadingRatingCode] = React.useState<string | null>(null);
   const keyToastTimerRef = React.useRef<number | null>(null);
+  const ratingReqSeqRef = React.useRef(0);
 
   const showKeyToast = React.useCallback(
     (tone: "ok" | "loading" | "warn", text: string, autoHideMs?: number) => {
@@ -375,10 +376,16 @@ export default function App() {
           await invalidatePlanRatings();
           if (res.pausedByRateLimit) {
             showKeyToast("warn", res.errorMessage || "请求较频繁，已暂停同步，请稍后重试。", 4500);
+          } else if (res.cancelled) {
+            showKeyToast("warn", "已停止同步评分", 2400);
           } else if (res.processed > 0) {
             showKeyToast("ok", `已同步 ${res.processed} 门课评分，课表已更新`, 3200);
-          } else if (res.skippedCached > 0 && res.failed === 0) {
+          } else if (res.failed > 0) {
+            showKeyToast("warn", res.errorMessage || "部分评分暂未同步完成，可点击「同步评分」重试。", 4000);
+          } else if (res.skippedCached > 0) {
             showKeyToast("ok", "已连接选课社区，评分已就绪", 2600);
+          } else {
+            showKeyToast("ok", "已连接选课社区，当前课表暂无社区评分记录", 3200);
           }
         })
         .catch(() => {
@@ -397,6 +404,7 @@ export default function App() {
       jxbId: string,
       alsoSyncRest = false
     ) => {
+      const reqSeq = ++ratingReqSeqRef.current;
       setLoadingRatingCode(code);
       showKeyToast(
         "loading",
@@ -407,13 +415,17 @@ export default function App() {
       try {
         const res = await api.syncWatchlistCodes(watchlistId, [code], false);
         await invalidatePlanRatings();
+        if (ratingReqSeqRef.current !== reqSeq) return;
         const fresh = await api.getWatchlistSchedule(watchlistId, termId);
+        if (ratingReqSeqRef.current !== reqSeq) return;
         const entry = fresh.entries.find((e) => e.code === code);
+        const hasSpecificTeacher = Boolean(teacherName && teacherName !== "待定教师");
+        const matchedByLesson = entry?.offeredClasses.find((oc) => oc.lesson.jxbId === jxbId)?.matchedCourse ?? null;
         const matched =
-          entry?.offeredClasses.find((oc) => oc.lesson.jxbId === jxbId)?.matchedCourse ??
-          entry?.allCachedCourses.find((c) => c.mainTeacher?.name === teacherName) ??
-          entry?.allCachedCourses[0] ??
-          null;
+          matchedByLesson ??
+          (hasSpecificTeacher
+            ? (entry?.allCachedCourses.find((c) => c.mainTeacher?.name === teacherName) ?? null)
+            : (entry?.allCachedCourses[0] ?? null));
         if (matched) {
           setDetailCourseId(matched.id);
           showKeyToast(
@@ -421,7 +433,7 @@ export default function App() {
             alsoSyncRest ? `已打开 ${code} · 其余课程评分正在后台同步` : `已加载 ${code} 评分`,
             2600
           );
-        } else if (teacherName && teacherName !== "待定教师") {
+        } else if (hasSpecificTeacher) {
           setTeacherTarget({ name: teacherName, teacherId: null });
           showKeyToast("ok", `已打开 ${teacherName} 老师主页`, 2400);
         } else if (res.errorMessage) {
@@ -433,9 +445,13 @@ export default function App() {
           syncPlanRatingsInBackground(watchlistId, null, false);
         }
       } catch {
-        showKeyToast("warn", `暂时无法读取 ${code} 的评分，请稍后重试。`, 4000);
+        if (ratingReqSeqRef.current === reqSeq) {
+          showKeyToast("warn", `暂时无法读取 ${code} 的评分，请稍后重试。`, 4000);
+        }
       } finally {
-        setLoadingRatingCode((cur) => (cur === code ? null : cur));
+        if (ratingReqSeqRef.current === reqSeq) {
+          setLoadingRatingCode((cur) => (cur === code ? null : cur));
+        }
       }
     },
     [invalidatePlanRatings, showKeyToast, syncPlanRatingsInBackground]

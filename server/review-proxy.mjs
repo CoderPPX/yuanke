@@ -94,6 +94,7 @@ function upstreamQueue(interval, maxWaiting, maxConcurrent = 10, perKeyConcurren
   }
 
   function pruneLane(id, lane, nowMs) {
+    if (lanes.get(id) !== lane) return;
     if (lane.active === 0 && laneQueueSize(lane) === 0 && !lane.timer && lane.readyAt <= nowMs) {
       lanes.delete(id);
     }
