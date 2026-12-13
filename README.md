@@ -10,7 +10,7 @@
 
 ## 定位与技术特点
 
-只做本地排课、查冲突、海选核对和抢选准备，不接触 jAccount 密码，不做自动抢课或代提交。
+只做本地排课、查冲突、海选核对和抢选准备，无需Jaccount登录，**不做自动抢课或代提交**。
 
 - **本地排课引擎**：用 `Uint32` 周次位掩码做冲突检测与回溯排课，精确区分单双周与不连续周次；支持按专业导入、多时段同表展示、空白时段反查通识/体育、全校检索直接选班、海选核对与抢选清单排序。
 - **纯 BYOK 社区接入**：公开开课目录来自 Course+ 快照；评分、趋势与评价需用户自备 [course.sjtu.plus](https://course.sjtu.plus/api-key) 只读 Key。Web 端经无状态代理（`api.yuanke-app.xyz`，`Cache-Control: no-store`）透传，Desktop 端直连，服务端不落盘、不缓存任何社区内容或凭据。
@@ -32,9 +32,9 @@
 
 ## 使用方式
 
-网页版打开即用；桌面端在 [Releases](https://github.com/onlielll/yuanke/releases/latest) 下载对应平台包（Apple Silicon 选 `aarch64.dmg`，Intel 选 `x64.dmg`，Windows 选 `x64-setup.exe`）。
+网页版打开即用；桌面端在 [Releases](https://github.com/onlielll/yuanke/releases/latest) 下载对应平台包。
 
-macOS 安装包未购买开发者签名，拖进「应用程序」后首次打开若提示已损坏，终端跑一行即可：
+macOS 安装包未购买开发者签名，拖进「应用程序」后首次打开若提示已损坏，请打开终端执行：
 
 ```bash
 xattr -cr /Applications/源课.app
