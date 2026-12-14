@@ -222,28 +222,46 @@ export function timePattern(c: OfferedClassView) {
     `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|");
 }
 
-export function collectOccupiedSlots(entries: ScheduleCourseEntry[]): TimeSlot[] {
+function lessonMatchesGroup(jxbzc: string, groupName: string): boolean {
+  const target = groupName.trim();
+  if (!target || !jxbzc) return false;
+  return jxbzc
+    .split(/[;；]/)
+    .map((s) => s.trim())
+    .some((name) => name === target);
+}
+
+export function collectOccupiedSlots(entries: ScheduleCourseEntry[], groupName?: string): TimeSlot[] {
   const result: TimeSlot[] = [];
+  const targetGroup = groupName?.trim() || "";
   for (const entry of entries) {
     const picked = entry.offeredClasses.find((c) => c.picked);
     if (picked) {
       result.push(...picked.lesson.timeSlots);
       continue;
     }
-    // Also treat fixed single-slot required courses as occupied
+    // Also treat fixed single-slot required courses (scoped to own major when groupName is set) as occupied
     const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
     if (withSlots.length > 0) {
-      const patterns = new Set(withSlots.map(timePattern));
+      const groupClasses = targetGroup
+        ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
+        : [];
+      const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+      const patterns = new Set(pool.map(timePattern));
       if (patterns.size === 1) {
-        result.push(...withSlots[0].lesson.timeSlots);
+        result.push(...pool[0].lesson.timeSlots);
       }
     }
   }
   return result;
 }
 
-export function conflictingCatalogClasses(entries: ScheduleCourseEntry[], lessons: CatalogLesson[]) {
-  const occupied = buildOccupancyBoard(collectOccupiedSlots(entries));
+export function conflictingCatalogClasses(
+  entries: ScheduleCourseEntry[],
+  lessons: CatalogLesson[],
+  groupName?: string
+) {
+  const occupied = buildOccupancyBoard(collectOccupiedSlots(entries, groupName));
   const codes = new Set(entries.map(entry => entry.code));
   const alternatives = new Map<string, OccupancyBoard>();
   const conflicts = new Set<string>();
@@ -252,7 +270,9 @@ export function conflictingCatalogClasses(entries: ScheduleCourseEntry[], lesson
     if (codes.has(lesson.code)) {
       let other = alternatives.get(lesson.code);
       if (!other) {
-        other = buildOccupancyBoard(collectOccupiedSlots(entries.filter(entry => entry.code !== lesson.code)));
+        other = buildOccupancyBoard(
+          collectOccupiedSlots(entries.filter(entry => entry.code !== lesson.code), groupName)
+        );
         alternatives.set(lesson.code, other);
       }
       board = other;

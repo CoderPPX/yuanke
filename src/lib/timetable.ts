@@ -457,6 +457,7 @@ export function buildScheduleGridBlocks(
 ): GridBlock[] {
   const blocks: GridBlock[] = [];
   const occupiedBoard = new Uint32Array(98);
+  const groupName = schedule.groupName?.trim() || "";
   const multiPending: Array<{
     entry: ScheduleCourseEntry;
     candidates: OfferedClassView[];
@@ -518,7 +519,10 @@ export function buildScheduleGridBlocks(
     if (options?.onlyPicked) continue;
     const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
     if (withSlots.length > 0) {
-      const candidateClasses = withSlots;
+      const groupClasses = groupName
+        ? withSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, groupName))
+        : [];
+      const candidateClasses = groupClasses.length > 0 ? groupClasses : withSlots;
       const patterns = new Set(candidateClasses.map(timePattern));
       if (patterns.size === 1) {
         const rep = candidateClasses[0];
@@ -544,6 +548,30 @@ export function buildScheduleGridBlocks(
           rep.lesson.timeSlots,
           `${entry.code}-fixed`
         );
+        // If user hovers an other-college class with a different schedule in CourseSlotInspector,
+        // still render its transient live preview without cluttering the default timetable.
+        const hoveredId = options?.hoveredJxbId ?? null;
+        if (hoveredId && activeCode === entry.code) {
+          const hoveredCls = withSlots.find((c) => c.lesson.jxbId === hoveredId);
+          if (hoveredCls && timePattern(hoveredCls) !== timePattern(rep)) {
+            const teacher = hoveredCls.lesson.mainTeacher || hoveredCls.lesson.teachers;
+            pushMergedBlocks(blocks, {
+              code: entry.code,
+              courseName: entry.courseName || entry.code,
+              pickedTeacher: teacher ? `${teacher} · 预览时段` : "预览时段",
+              teacherCount: entry.offeredClasses.length,
+              bestScore: hoveredCls.matchedCourse?.rating.score ?? null,
+              totalReviews: hoveredCls.matchedCourse?.rating.count ?? 0,
+              isPicked: false,
+              slotMode: "multi_preview",
+              isAlternative: true,
+              candidateJxbId: hoveredCls.lesson.jxbId,
+              patternKey: timePattern(hoveredCls),
+              hasConflict: false,
+              entry,
+            }, hoveredCls.lesson.timeSlots, `${entry.code}-hover-${hoveredCls.lesson.jxbId}`);
+          }
+        }
         continue;
       }
       if (patterns.size >= 4 && activeCode !== entry.code) continue;
@@ -551,7 +579,6 @@ export function buildScheduleGridBlocks(
     }
   }
 
-  const groupName = schedule.groupName?.trim() || "";
   for (const item of multiPending) {
     const ranked = item.candidates.map((cls) => ({
       cls,

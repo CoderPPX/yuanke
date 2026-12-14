@@ -154,7 +154,7 @@ export function SearchPage({
   );
   const sameTerm = schedule?.termId === resultTermId;
   const conflicts = React.useMemo(
-    () => schedule && sameTerm ? conflictingCatalogClasses(schedule.entries, catalogItems) : new Set<string>(),
+    () => schedule && sameTerm ? conflictingCatalogClasses(schedule.entries, catalogItems, schedule.groupName) : new Set<string>(),
     [schedule, sameTerm, catalogItems]
   );
 

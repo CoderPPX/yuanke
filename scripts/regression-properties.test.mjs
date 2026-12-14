@@ -1362,10 +1362,13 @@ test("property: .course-card-picked and sibling card rules are inside @layer com
 });
 
 // =============================================================================
-// Property 24 (B1-HOVER-01): Clicking ANY multi_preview option preserves candidateJxbId
-// and own-major classes rank before other-college classes when conflicts tie
+// Property 24 (B1-HOVER-01 + Own-Major Grid Scoping):
+// 1) When schedule.groupName matches own-major classes, buildScheduleGridBlocks scopes
+//    unpicked slots to own-major classes so other-college schedules never clutter the grid.
+// 2) When a course has multiple own-major (or ungrouped) options, focusForBlock preserves
+//    candidateJxbId for option 1/2 & 2/2 and switches cleanly between options.
 // =============================================================================
-test("property: focusForBlock preserves candidateJxbId for option 1/2 & 2/2 and own-major classes rank first (100 trials)", () => {
+test("property: buildScheduleGridBlocks scopes unpicked slots to own major and focusForBlock preserves candidateJxbId (100 trials)", () => {
   const rng = createRng(0x61000402);
   for (let trial = 0; trial < 100; trial++) {
     const groupName = "2025机械动力类";
@@ -1394,7 +1397,7 @@ test("property: focusForBlock preserves candidateJxbId for option 1/2 & 2/2 and 
       },
     };
     const offeredClasses = rng.bool(0.5) ? [otherCls, majorCls] : [majorCls, otherCls];
-    const schedule = {
+    const groupedSchedule = {
       watchlistId: `wl-focus-${trial}`,
       termId: "2026-2027_1",
       termUpdatedAt: "",
@@ -1416,29 +1419,37 @@ test("property: focusForBlock preserves candidateJxbId for option 1/2 & 2/2 and 
       ],
     };
 
-    const blocks = buildScheduleGridBlocks(schedule, null);
-    assert.equal(blocks.length, 2);
-    const opt1 = blocks.find((b) => b.optionIndex === 1);
-    const opt2 = blocks.find((b) => b.optionIndex === 2);
+    // With groupName set, only own-major fixed slot renders on the default grid (zero other-college noise)
+    const groupedBlocks = buildScheduleGridBlocks(groupedSchedule, null);
+    assert.equal(groupedBlocks.length, 1);
+    assert.equal(groupedBlocks[0].slotMode, "fixed");
+    assert.equal(groupedBlocks[0].startPeriod, 9);
+    // Hovering the other-college class while focused renders its transient preview cleanly
+    const hoverPreview = buildScheduleGridBlocks(groupedSchedule, "CS0502", { hoveredJxbId: `other-${trial}` });
+    assert.equal(hoverPreview.length, 2);
+    assert.ok(hoverPreview.some((b) => b.isAlternative && b.candidateJxbId === `other-${trial}`));
+
+    // Without groupName (or with 2 own-major options), both options render and focusForBlock preserves candidateJxbId
+    const ungroupedBlocks = buildScheduleGridBlocks({ ...groupedSchedule, groupName: "" }, null);
+    assert.equal(ungroupedBlocks.length, 2);
+    const opt1 = ungroupedBlocks.find((b) => b.optionIndex === 1);
+    const opt2 = ungroupedBlocks.find((b) => b.optionIndex === 2);
     assert.ok(opt1 && opt2);
-    // Own-major class ranks as Option 1/2 ahead of other-college class when conflicts tie
-    assert.equal(opt1.candidateJxbId, `major-${trial}`);
-    assert.equal(opt2.candidateJxbId, `other-${trial}`);
 
     // Clicking Option 1/2 OR Option 2/2 from unfocused state ALWAYS preserves candidateJxbId
     assert.deepEqual(focusForBlock({ activeCode: null }, opt1), {
       activeCode: "CS0502",
-      candidateJxbId: `major-${trial}`,
+      candidateJxbId: opt1.candidateJxbId,
     });
     assert.deepEqual(focusForBlock({ activeCode: null }, opt2), {
       activeCode: "CS0502",
-      candidateJxbId: `other-${trial}`,
+      candidateJxbId: opt2.candidateJxbId,
     });
     // Switching from Option 1/2 to Option 2/2 switches candidateJxbId instead of closing
     const afterOpt1 = focusForBlock({ activeCode: null }, opt1);
     assert.deepEqual(focusForBlock(afterOpt1, opt2), {
       activeCode: "CS0502",
-      candidateJxbId: `other-${trial}`,
+      candidateJxbId: opt2.candidateJxbId,
     });
     // Clicking the same Option 2/2 twice toggles closed
     const afterOpt2 = focusForBlock(afterOpt1, opt2);
@@ -1583,4 +1594,45 @@ test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动�
       .map((r) => r.kch)
   );
   assert.ok(qianCourses.size >= 8, `expected >= 8 major courses for ${target}, got ${qianCourses.size}`);
+
+  // Verify buildScheduleGridBlocks renders all 8 courses directly on the timetable with ZERO false conflicts
+  // (matching real SJTU JWC recommended timetable: PE2202, ME2234, ME2220, MECH2502, ME1010, EE2906, MARX1204, MARX1205)
+  const { parseCatalogRows } = await import("../src/lib/catalogParser.ts");
+  const allLessons = [...parseCatalogRows(rows, "2026-2027_2").values()];
+  const entries = [...qianCourses].map((code) => {
+    const offered = allLessons.filter((l) => l.code === code);
+    return {
+      code,
+      courseName: offered[0]?.name ?? code,
+      credit: offered[0]?.credit ?? 0,
+      department: offered[0]?.department ?? "",
+      courseNature: offered[0]?.courseNature ?? "",
+      pickedJxbId: null,
+      allCachedCourses: [],
+      bestOfferedScore: null,
+      totalReviews: 0,
+      offeredClasses: offered.map((lesson) => ({
+        picked: false,
+        conflictsWith: [],
+        matchedCourse: null,
+        lesson,
+      })),
+    };
+  });
+  const grid = buildScheduleGridBlocks({
+    watchlistId: "wl-qian-2026-2",
+    termId: "2026-2027_2",
+    termUpdatedAt: "2026-12-13",
+    groupName: target,
+    catalogSynced: true,
+    entries,
+  });
+  const shownCodes = new Set(grid.map((b) => b.code));
+  for (const code of ["PE2202", "ME2234", "ME2220", "MECH2502", "ME1010", "EE2906", "MARX1204", "MARX1205"]) {
+    assert.ok(shownCodes.has(code), `expected ${code} to render directly on the weekly grid for ${target}`);
+  }
+  assert.equal(grid.filter((b) => b.hasConflict).length, 0, "real 2025钱学森班 own-major grid must have 0 false conflicts");
+  // ME2234 must appear only once on Mon 3-4 (no duplicate other-college Wed odd-week option!)
+  assert.equal(grid.filter((b) => b.code === "ME2234" && b.day === 1).length, 1);
+  assert.equal(grid.filter((b) => b.code === "ME2234" && b.day === 3).length, 1);
 });

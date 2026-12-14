@@ -259,7 +259,7 @@ export function ScheduleToolsModal({
   }, [open, tab, schedule?.termId, termId, loadedTermId, allLessons.length]);
 
   const myOccupiedSlots = React.useMemo(
-    () => (schedule ? collectOccupiedSlots(schedule.entries) : []),
+    () => (schedule ? collectOccupiedSlots(schedule.entries, schedule.groupName) : []),
     [schedule]
   );
 
@@ -373,7 +373,7 @@ export function ScheduleToolsModal({
       let cached = boardExcludingCode.get(code);
       if (!cached) {
         const others = (schedule?.entries ?? []).filter((e) => e.code !== code);
-        cached = buildOccupancyBoard(collectOccupiedSlots(others));
+        cached = buildOccupancyBoard(collectOccupiedSlots(others, schedule?.groupName));
         boardExcludingCode.set(code, cached);
       }
       return cached;
