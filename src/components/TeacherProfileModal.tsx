@@ -3,6 +3,7 @@ import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { ExternalLink, Loader2, Star, User } from "lucide-react";
 import { api, openExternalSafe } from "@/lib/tauri";
 import { extractErrorMessage } from "@/lib/utils";
+import { pickPreferredTeacherCandidate, summarizeOtherTeacherCourses } from "@/lib/teacherReference";
 import type { CourseItem, TeacherCoursesPayload } from "@/types/ipc";
 import { Badge, Button, Card, Modal } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
@@ -10,6 +11,7 @@ import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 export interface TeacherLookupTarget {
   name: string;
   teacherId?: number | null;
+  department?: string | null;
 }
 
 export function TeacherProfileModal({
@@ -33,6 +35,13 @@ export function TeacherProfileModal({
   >([]);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
+
+  // Reset manual homonym override whenever the opened teacher target changes
+  React.useEffect(() => {
+    setSelectedId(null);
+    setCandidates([]);
+  }, [target?.name, target?.teacherId, target?.department]);
+
   React.useEffect(() => {
     setPayload(null);
     setError(null);
@@ -50,11 +59,15 @@ export function TeacherProfileModal({
         if (!name) throw new Error("未能识别老师姓名。");
         const { items } = await api.searchTeachers(name, 1, signal);
         signal.throwIfAborted();
-        const exact = items.filter(t => t.name === name);
-        const list = exact.length ? exact : items;
-        setCandidates(list.slice(0, 6));
-        if (!list.length) throw new Error(`选课社区暂未收录「${name}」老师的授课记录。`);
-        id = list[0].id;
+        const { orderedCandidates, defaultId } = pickPreferredTeacherCandidate(
+          items,
+          name,
+          target!.department
+        );
+        setCandidates(orderedCandidates);
+        if (!orderedCandidates.length) throw new Error(`选课社区暂未收录「${name}」老师的授课记录。`);
+        if (!defaultId) return;
+        id = defaultId;
       }
       const detail = await api.getTeacherCourses(id, signal);
       if (!signal.aborted) setPayload(detail);
@@ -67,24 +80,18 @@ export function TeacherProfileModal({
     return () => controller.abort();
   }, [target, selectedId, attempt, hasJcourseKey]);
 
-  const sortedCourses = React.useMemo(() => {
-    if (!payload) return [];
-    return [...payload.courses].sort((a, b) => {
-      if (b.rating.count !== a.rating.count) return b.rating.count - a.rating.count;
-      return b.rating.score - a.rating.score;
-    });
-  }, [payload]);
-
   const summary = React.useMemo(() => {
-    const scored = sortedCourses.filter((c) => c.rating.count > 0 && c.rating.score > 0);
-    const totalReviews = sortedCourses.reduce((s, c) => s + c.rating.count, 0);
-    const weightedAvg =
-      totalReviews > 0
-        ? sortedCourses.reduce((s, c) => s + (c.rating.avg || c.rating.score) * c.rating.count, 0) /
-          totalReviews
-        : null;
-    return { totalCourses: sortedCourses.length, scoredCount: scored.length, totalReviews, weightedAvg };
-  }, [sortedCourses]);
+    const agg = summarizeOtherTeacherCourses(payload?.courses, -1);
+    return {
+      totalCourses: agg.totalOtherCourses,
+      reviewedCount: agg.courses.length,
+      scoredCount: agg.scoredCount,
+      totalReviews: agg.totalReviews,
+      weightedAvg: agg.weightedAvg,
+      reviewedCourses: agg.courses,
+    };
+  }, [payload]);
+  const reviewedCourses = summary.reviewedCourses;
 
   return (
     <Modal
@@ -101,9 +108,11 @@ export function TeacherProfileModal({
     >
       <div className="space-y-3.5">
         {!hasJcourseKey && <CommunityKeyGuide teacherId={target?.teacherId} onOpenSettings={onOpenSettings} />}
-        {hasJcourseKey && candidates.length > 1 && (
+        {hasJcourseKey && (candidates.length > 1 || (candidates.length > 0 && !payload && !loading)) && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-muted">同名教师：</span>
+            <span className="text-muted">
+              {!payload && !loading ? "未找到完全同名教师，请手动确认：" : "同名教师："}
+            </span>
             {candidates.map((c) => (
               <button
                 key={c.id}
@@ -143,9 +152,16 @@ export function TeacherProfileModal({
                 <div className="flex items-center gap-2">
                   <User className="h-4 w-4 text-accent" />
                   <span className="font-semibold text-foreground">
-                    共收录 {summary.totalCourses} 门课
+                    {summary.reviewedCount > 0
+                      ? `${summary.reviewedCount} 门有评课程`
+                      : `共收录 ${summary.totalCourses} 门课`}
                   </span>
                 </div>
+                {summary.totalCourses > summary.reviewedCount && summary.reviewedCount > 0 && (
+                  <span className="text-muted">
+                    已隐藏 {summary.totalCourses - summary.reviewedCount} 门暂无评价课
+                  </span>
+                )}
                 <span className="text-secondary">
                   累计 <strong className="font-mono text-foreground">{summary.totalReviews}</strong> 条点评
                 </span>
@@ -155,25 +171,29 @@ export function TeacherProfileModal({
                   </Badge>
                 )}
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  openExternalSafe(`https://course.sjtu.plus/teacher/${payload.teacher.id}`)
-                }
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                原站主页
-              </Button>
+              {summary.reviewedCount > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    openExternalSafe(`https://course.sjtu.plus/teacher/${payload.teacher.id}`)
+                  }
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  原站主页
+                </Button>
+              )}
             </Card>
 
-            {sortedCourses.length === 0 ? (
+            {reviewedCourses.length === 0 ? (
               <div className="py-10 text-center text-xs text-muted">
-                该老师在选课社区暂无课程记录。
+                {summary.totalCourses > 0
+                  ? `该老师收录的 ${summary.totalCourses} 门课程目前均暂无评价，暂无可参考评分。`
+                  : "该老师在选课社区暂无课程评价记录。"}
               </div>
             ) : (
               <div className="max-h-[380px] overflow-y-auto divide-y divide-border rounded-xl border border-border bg-surface">
-                {sortedCourses.map((c: CourseItem) => (
+                {reviewedCourses.map((c: CourseItem) => (
                   <button
                     key={c.id}
                     type="button"
@@ -183,24 +203,26 @@ export function TeacherProfileModal({
                     }}
                     className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-surface-subtle/60 transition-colors cursor-pointer"
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold text-accent">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                        <span className="font-mono text-xs font-semibold text-accent shrink-0">
                           {c.code}
                         </span>
-                        <span className="text-[13px] font-medium text-foreground truncate">
+                        <span className="min-w-0 whitespace-normal break-words text-[13px] font-medium text-foreground">
                           {c.name}
                         </span>
-                        {c.starred && <Star className="h-3.5 w-3.5 fill-warn text-warn" />}
+                        {c.starred && <Star className="h-3.5 w-3.5 fill-warn text-warn shrink-0" />}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-muted">
-                        {c.department || "未知院系"}
-                        {c.credit > 0 ? ` · ${c.credit} 学分` : ""}
-                        {c.lastSemester ? ` · 最近 ${c.lastSemester}` : ""}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted">
+                        <span>{c.department || "未知院系"}</span>
+                        {c.credit > 0 && <span>· {c.credit} 学分</span>}
+                        {c.lastSemester && <span className="whitespace-nowrap">· 最近 {c.lastSemester}</span>}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2.5">
-                      <MiniDistributionBar rating={c.rating} />
+                      <div className="hidden sm:block">
+                        <MiniDistributionBar rating={c.rating} />
+                      </div>
                       <div className="text-right">
                         <RatingBadge score={c.rating.score} count={c.rating.count} size="sm" />
                         <div className="mt-0.5 text-[10.5px] text-muted">

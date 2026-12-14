@@ -31,7 +31,7 @@ import { WatchlistPage } from "@/pages/WatchlistPage";
 import { CommunityKeyModal } from "@/components/CommunityKeyGuide";
 import type { TeacherLookupTarget } from "@/components/TeacherProfileModal";
 import { Input, YuanKeLogo } from "@/components/ui/primitives";
-import { checkWebVersion, startWebVersionMonitor } from "@/lib/webVersionCheck";
+import { checkWebVersion, onWebUpdateAvailable, prefetchChunk, startWebVersionMonitor } from "@/lib/webVersionCheck";
 import type { DesktopUpdater } from "@/lib/updater";
 
 const loadSearchPage = () => import("@/pages/SearchPage").then(m => ({ default: m.SearchPage }));
@@ -62,9 +62,9 @@ type PendingCommunityAction =
   | { kind: "sync"; watchlistId: string; codes: string[] | null; forceRefresh: boolean };
 
 const prefetchTab = (id: NavTab) => {
-  if (id === "search") void loadSearchPage();
-  else if (id === "starred") void loadStarredPage();
-  else if (id === "settings") void loadSettingsPage();
+  if (id === "search") prefetchChunk(loadSearchPage, __APP_BUILD_ID__);
+  else if (id === "starred") prefetchChunk(loadStarredPage, __APP_BUILD_ID__);
+  else if (id === "settings") prefetchChunk(loadSettingsPage, __APP_BUILD_ID__);
 };
 
 type NavTab = "watchlist" | "search" | "starred" | "settings";
@@ -93,6 +93,7 @@ export default function App() {
     setKeyReturn({ tab, course: detailCourseId, teacher: teacherTarget });
     setTeacherTarget(null);
     setDetailCourseId(null);
+    setDetailCourseHistory([]);
     setTab("settings");
   }
   function returnFromSettings() {
@@ -141,6 +142,7 @@ export default function App() {
     }
   });
   const [detailCourseId, setDetailCourseId] = React.useState<number | null>(null);
+  const [detailCourseHistory, setDetailCourseHistory] = React.useState<Array<{ id: number; label: string }>>([]);
   const [teacherTarget, setTeacherTarget] = React.useState<TeacherLookupTarget | null>(null);
   const [compareCourses, setCompareCourses] = React.useState<CourseItem[]>([]);
   const [syncProgress, setSyncProgress] = React.useState<SyncProgressEvent | null>(null);
@@ -229,7 +231,12 @@ export default function App() {
 
   React.useEffect(() => {
     if (!isTauriRuntime()) {
-      return startWebVersionMonitor(document, () => checkWebVersion(__APP_BUILD_ID__), () => setWebUpdate(true));
+      const stopMonitor = startWebVersionMonitor(document, () => checkWebVersion(__APP_BUILD_ID__), () => setWebUpdate(true));
+      const stopNotify = onWebUpdateAvailable(() => setWebUpdate(true));
+      return () => {
+        stopMonitor();
+        stopNotify();
+      };
     }
     let disposed = false;
     let timer: number | undefined;
@@ -500,8 +507,8 @@ export default function App() {
     });
   };
 
-  const handleOpenTeacherGuarded = (name: string, teacherId?: number | null) => {
-    const target: TeacherLookupTarget = { name, teacherId };
+  const handleOpenTeacherGuarded = (name: string, teacherId?: number | null, department?: string | null) => {
+    const target: TeacherLookupTarget = { name, teacherId, department };
     if (hasJcourseKey) {
       setTeacherTarget(target);
       return;
@@ -954,8 +961,8 @@ export default function App() {
 
           <button
             type="button"
-            onMouseEnter={() => void loadSyncTransferModal()}
-            onFocus={() => void loadSyncTransferModal()}
+            onMouseEnter={() => prefetchChunk(loadSyncTransferModal, __APP_BUILD_ID__)}
+            onFocus={() => prefetchChunk(loadSyncTransferModal, __APP_BUILD_ID__)}
             onClick={() => {
               setInitialSyncToken("");
               setSyncModalOpen(true);
@@ -1215,19 +1222,48 @@ export default function App() {
 
       {/* Global Overlays */}
       {detailCourseId !== null && (
-        <LazyOverlay>
+        <LazyOverlay
+          onClose={() => {
+            setDetailCourseId(null);
+            setDetailCourseHistory([]);
+          }}
+        >
           <CourseDetailDrawer
             key={`${connectionVersion}-${detailCourseId}`}
             courseId={detailCourseId}
-            onClose={() => setDetailCourseId(null)}
-            onSelectCourse={setDetailCourseId}
-            onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
+            backCourseLabel={
+              detailCourseHistory.length > 0
+                ? detailCourseHistory[detailCourseHistory.length - 1].label
+                : null
+            }
+            onClose={() => {
+              setDetailCourseId(null);
+              setDetailCourseHistory([]);
+            }}
+            onSelectCourse={(id) => {
+              setDetailCourseHistory([]);
+              setDetailCourseId(id);
+            }}
+            onJumpOtherCourse={(targetId, currentLabel) => {
+              setDetailCourseHistory((prev) => [...prev, { id: detailCourseId, label: currentLabel }]);
+              setDetailCourseId(targetId);
+            }}
+            onReturnPreviousCourse={() => {
+              if (detailCourseHistory.length === 0) return;
+              const prev = detailCourseHistory[detailCourseHistory.length - 1];
+              setDetailCourseHistory((stack) => stack.slice(0, -1));
+              setDetailCourseId(prev.id);
+            }}
+            onOpenTeacher={(name, teacherId, department) =>
+              setTeacherTarget({ name, teacherId, department })
+            }
             onCompareCourses={setCompareCourses}
             hasAiKey={activeAiConfigured}
             hasJcourseKey={hasJcourseKey}
             onOpenKeySettings={openKeySettings}
             onOpenSettings={() => {
               setDetailCourseId(null);
+              setDetailCourseHistory([]);
               navigate("settings");
             }}
           />
@@ -1235,14 +1271,15 @@ export default function App() {
       )}
 
       {teacherTarget && (
-        <LazyOverlay>
+        <LazyOverlay onClose={() => setTeacherTarget(null)}>
           <TeacherProfileModal
-            key={`${connectionVersion}-${teacherTarget.teacherId ?? teacherTarget.name}`}
+            key={`${connectionVersion}-${teacherTarget.teacherId ?? teacherTarget.name}-${teacherTarget.department ?? ""}`}
             target={teacherTarget}
             hasJcourseKey={hasJcourseKey}
             onClose={() => setTeacherTarget(null)}
             onOpenCourse={(id) => {
               setTeacherTarget(null);
+              setDetailCourseHistory([]);
               setDetailCourseId(id);
             }}
             onOpenSettings={openKeySettings}
@@ -1251,7 +1288,7 @@ export default function App() {
       )}
 
       {compareCourses.length > 0 && (
-        <LazyOverlay>
+        <LazyOverlay onClose={() => setCompareCourses([])}>
           <CompareModal
             open
             onClose={() => setCompareCourses([])}
@@ -1271,7 +1308,7 @@ export default function App() {
       )}
 
       {syncModalOpen && (
-        <LazyOverlay>
+        <LazyOverlay onClose={() => setSyncModalOpen(false)}>
           <SyncTransferModal
             open
             initialToken={initialSyncToken}

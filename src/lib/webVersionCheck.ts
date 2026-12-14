@@ -1,5 +1,46 @@
 type VersionResult = "current" | "available" | "unavailable";
 
+const updateListeners = new Set<() => void>();
+
+export function onWebUpdateAvailable(listener: () => void): () => void {
+  updateListeners.add(listener);
+  return () => {
+    updateListeners.delete(listener);
+  };
+}
+
+export function notifyWebUpdateAvailable(): void {
+  for (const listener of updateListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore individual subscriber errors.
+    }
+  }
+}
+
+export function isChunkLoadError(error: unknown): boolean {
+  const msg = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
+  return /dynamically imported module|importing a module script|ChunkLoadError|Unable to preload CSS|error loading dynamically imported module/i.test(
+    msg
+  );
+}
+
+/**
+ * Fire-and-forget chunk prefetch for hover/focus handlers.
+ * Always attaches a rejection handler so a stale chunk across deployments
+ * never produces an unhandled promise rejection (`pageerror`).
+ */
+export function prefetchChunk(loader: () => Promise<unknown>, buildId?: string): void {
+  void loader().catch((err) => {
+    if (!buildId || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+    if (!isChunkLoadError(err)) return;
+    void checkWebVersion(buildId).then((res) => {
+      if (res === "available") notifyWebUpdateAvailable();
+    });
+  });
+}
+
 export async function checkWebVersion(buildId: string, fetcher = fetch): Promise<VersionResult> {
   try {
     const response = await fetcher("/version.json", {
@@ -43,15 +84,31 @@ export function startWebVersionMonitor(
   };
 }
 
-export function handlePreloadError(event: Event, buildId: string, page: Window) {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-  const key = `yuanke:preload-reload:${buildId}`;
-  try {
-    if (page.sessionStorage.getItem(key)) return;
-    page.sessionStorage.setItem(key, "1");
-  } catch {
-    return;
+/**
+ * Controlled handler for Vite's `vite:preloadError` when an open tab references a
+ * hashed chunk superseded by a newer deployment:
+ * - Never forces an unprompted page reload behind the user's back.
+ * - Deliberately does NOT call `event.preventDefault()`: in Vite 6's `__vitePreload`,
+ *   canceling the event resolves the dynamic import promise to `undefined`, turning a
+ *   clean chunk rejection into `TypeError: Cannot read properties of undefined`.
+ *   Preserving the rejection lets `prefetchChunk`, `React.lazy` + `LazyRegion`, and
+ *   imperative `try/catch` handlers recover cleanly with 0 unhandled errors.
+ * - Probes `/version.json` and notifies the controlled in-app update banner so
+ *   the user refreshes on their own terms with all local data safely preserved.
+ */
+export function handlePreloadError(
+  _event: Event,
+  buildId: string,
+  _page?: Window,
+  opts?: {
+    check?: (id: string) => Promise<VersionResult>;
+    notify?: () => void;
   }
-  page.location.reload();
-  event.preventDefault();
+) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const check = opts?.check ?? checkWebVersion;
+  const notify = opts?.notify ?? notifyWebUpdateAvailable;
+  void check(buildId).then((res) => {
+    if (res === "available") notify();
+  }).catch(() => {});
 }

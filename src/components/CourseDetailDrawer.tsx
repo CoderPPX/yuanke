@@ -4,8 +4,11 @@ import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   ExternalLink,
   GitCompare,
@@ -16,6 +19,7 @@ import {
   Star,
   ThumbsDown,
   ThumbsUp,
+  User,
   X,
 } from "lucide-react";
 import {
@@ -25,6 +29,7 @@ import {
   openExternalSafe,
 } from "@/lib/tauri";
 import { extractCourseInsights } from "@/lib/courseInsights";
+import { LOW_REVIEW_THRESHOLD, summarizeOtherTeacherCourses } from "@/lib/teacherReference";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type {
   CourseDetailPayload,
@@ -34,6 +39,7 @@ import type {
   WatchlistSchedulePayload,
 } from "@/types/ipc";
 import { Badge, Button, Card, Input, Select, useOverlay } from "@/components/ui/primitives";
+import { LazyRegion } from "@/components/LazyOverlay";
 import { RatingBadge, RatingDistributionBars } from "@/components/RatingBadge";
 import { MarkdownView } from "@/components/MarkdownView";
 
@@ -68,8 +74,11 @@ function HighlightText({ text, keyword }: { text: string; keyword: string }) {
 
 export function CourseDetailDrawer({
   courseId,
+  backCourseLabel = null,
   onClose,
   onSelectCourse,
+  onJumpOtherCourse,
+  onReturnPreviousCourse,
   onOpenTeacher,
   onCompareCourses,
   hasAiKey,
@@ -78,9 +87,12 @@ export function CourseDetailDrawer({
   onOpenSettings,
 }: {
   courseId: number | null;
+  backCourseLabel?: string | null;
   onClose: () => void;
   onSelectCourse: (id: number) => void;
-  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onJumpOtherCourse?: (targetId: number, currentLabel: string) => void;
+  onReturnPreviousCourse?: () => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
   hasAiKey: boolean;
   hasJcourseKey?: boolean;
@@ -103,6 +115,13 @@ export function CourseDetailDrawer({
   const reviewsPageReqRef = React.useRef<AbortController | null>(null);
 
   const [aiContent, setAiContent] = React.useState("");
+  const [otherCoursesExpanded, setOtherCoursesExpanded] = React.useState(false);
+  const [showAllOtherCourses, setShowAllOtherCourses] = React.useState(false);
+
+  React.useEffect(() => {
+    setOtherCoursesExpanded(false);
+    setShowAllOtherCourses(false);
+  }, [courseId]);
   const [aiModelLabel, setAiModelLabel] = React.useState<string | null>(null);
   const [aiSampleCount, setAiSampleCount] = React.useState<number | null>(null);
   const [aiFromCache, setAiFromCache] = React.useState(false);
@@ -453,7 +472,190 @@ export function CourseDetailDrawer({
       });
   }, [loadedReviews, semesterFilter, starFilter, sortBy, keyword]);
 
+  const otherTeacherSummary = React.useMemo(
+    () => (data ? summarizeOtherTeacherCourses(data.sameTeacherCourses, data.course.id) : null),
+    [data]
+  );
+
   if (courseId === null) return null;
+
+  const effectiveReviewCount = data ? Math.max(data.course.rating.count, loadedReviews.length) : 0;
+  const isLowReviewCourse = Boolean(data && effectiveReviewCount < LOW_REVIEW_THRESHOLD);
+
+  const handleJumpToOtherTeacherCourse = (targetId: number) => {
+    if (!data || targetId === data.course.id) return;
+    const label = [data.course.code, data.course.name].filter(Boolean).join(" ").trim() || `#${data.course.id}`;
+    if (onJumpOtherCourse) onJumpOtherCourse(targetId, label);
+    else onSelectCourse(targetId);
+  };
+
+  const otherTeacherReferenceCard =
+    data && otherTeacherSummary ? (
+      otherTeacherSummary.courses.length > 0 ? (
+        isLowReviewCourse ? (
+          <Card className="border-warn/35 bg-warn-soft/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-warn">
+                    <User className="h-3.5 w-3.5 shrink-0" />
+                    该老师其他有评课程参考（{otherTeacherSummary.courses.length} 门）
+                  </span>
+                  <Badge tone="warn">以下为其他课程评分，仅供参考</Badge>
+                </div>
+                <p className="text-[11.5px] text-secondary">
+                  {effectiveReviewCount === 0
+                    ? "本课暂无评价，"
+                    : `本课目前仅 ${effectiveReviewCount} 条评价，`}
+                  {otherTeacherSummary.weightedAvg !== null
+                    ? `该老师其他 ${otherTeacherSummary.scoredCount} 门有评课程加权均分 ${otherTeacherSummary.weightedAvg.toFixed(2)}（共 ${otherTeacherSummary.totalReviews} 条评价），点下方课程可直接看评价。`
+                    : "可点下方课程查看该老师其他课程评价。"}
+                </p>
+              </div>
+              {onOpenTeacher && data.course.mainTeacher?.name && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-warn hover:bg-warn-soft/60 hover:text-warn shrink-0"
+                  onClick={() =>
+                    onOpenTeacher(
+                      data.course.mainTeacher!.name,
+                      data.course.mainTeacher!.id,
+                      data.course.department
+                    )
+                  }
+                >
+                  全部授课 →
+                </Button>
+              )}
+            </div>
+            <div className="divide-y divide-border/60 rounded-xl border border-warn/25 bg-surface/90 overflow-hidden">
+              {(showAllOtherCourses
+                ? otherTeacherSummary.courses
+                : otherTeacherSummary.courses.slice(0, 5)
+              ).map((other) => (
+                <button
+                  key={other.id}
+                  type="button"
+                  onClick={() => handleJumpToOtherTeacherCourse(other.id)}
+                  className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-surface-subtle/70 transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                      <span className="font-mono text-[11px] font-semibold text-accent shrink-0">
+                        {other.code}
+                      </span>
+                      <span className="min-w-0 whitespace-normal break-words font-medium text-foreground">
+                        {other.name}
+                      </span>
+                    </div>
+                    {(other.department || other.lastSemester) && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+                        {other.department && <span>{other.department}</span>}
+                        {other.lastSemester && (
+                          <span className="whitespace-nowrap">最近 {other.lastSemester}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <RatingBadge score={other.rating.score} count={other.rating.count} size="sm" />
+                    <span className="text-[11px] text-accent">看评价 →</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {otherTeacherSummary.courses.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllOtherCourses((v) => !v)}
+                className="text-[11.5px] font-medium text-warn hover:underline cursor-pointer"
+              >
+                {showAllOtherCourses
+                  ? "收起部分课程"
+                  : `展开该老师其余 ${otherTeacherSummary.courses.length - 5} 门有评课`}
+              </button>
+            )}
+          </Card>
+        ) : (
+          <Card className="overflow-hidden border-border/80">
+            <button
+              type="button"
+              onClick={() => setOtherCoursesExpanded((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 bg-surface-subtle/40 px-4 py-2.5 text-left text-xs hover:bg-surface-subtle/70 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
+                {otherCoursesExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-muted" />
+                )}
+                该老师还有 {otherTeacherSummary.courses.length} 门其他有评课
+                {otherTeacherSummary.weightedAvg !== null && (
+                  <span className="font-mono text-[11px] text-muted">
+                    （他课均分 {otherTeacherSummary.weightedAvg.toFixed(2)} · {otherTeacherSummary.totalReviews} 评，仅供参考）
+                  </span>
+                )}
+              </span>
+              <span className="text-[11px] text-muted shrink-0">
+                {otherCoursesExpanded ? "收起" : "点击展开"}
+              </span>
+            </button>
+            {otherCoursesExpanded && (
+              <div className="divide-y divide-border/60 border-t border-border/60">
+                {otherTeacherSummary.courses.map((other) => (
+                  <button
+                    key={other.id}
+                    type="button"
+                    onClick={() => handleJumpToOtherTeacherCourse(other.id)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-xs hover:bg-surface-subtle/60 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                        <span className="font-mono text-[11px] font-semibold text-accent shrink-0">
+                          {other.code}
+                        </span>
+                        <span className="min-w-0 whitespace-normal break-words font-medium text-foreground">
+                          {other.name}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <RatingBadge score={other.rating.score} count={other.rating.count} size="sm" />
+                      <span className="text-[11px] text-accent">看评价 →</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Card>
+        )
+      ) : isLowReviewCourse && data.course.mainTeacher?.name ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-subtle/40 px-3.5 py-2.5 text-xs text-muted">
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <User className="h-3.5 w-3.5 shrink-0 text-muted" />
+            <span className="whitespace-normal break-words">
+              {!(data.course.mainTeacher.id > 0)
+                ? "暂无可确认的同教师其他课程记录。"
+                : otherTeacherSummary.totalOtherCourses > 0
+                  ? `该老师其余 ${otherTeacherSummary.totalOtherCourses} 门课程目前均暂无评价，暂无可参考评分。`
+                  : "该老师暂无其他有评价的课程可供参考。"}
+            </span>
+          </span>
+          {!(data.course.mainTeacher.id > 0) && onOpenTeacher && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenTeacher(data.course.mainTeacher!.name, null, data.course.department)
+              }
+              className="shrink-0 text-[11.5px] font-medium text-accent hover:underline cursor-pointer"
+            >
+              按姓名查找老师 →
+            </button>
+          )}
+        </div>
+      ) : null
+    ) : null;
 
   return (
     <div
@@ -466,6 +668,16 @@ export function CourseDetailDrawer({
         {/* Header */}
         <div className="flex shrink-0 flex-wrap items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
           <div className="min-w-[min(12rem,100%)] flex-1">
+            {backCourseLabel && onReturnPreviousCourse && (
+              <button
+                type="button"
+                onClick={onReturnPreviousCourse}
+                className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent/15 cursor-pointer transition-colors"
+              >
+                <ArrowLeft className="h-3 w-3 shrink-0" />
+                返回原课程（{backCourseLabel}）
+              </button>
+            )}
             {data ? (
               <>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -486,7 +698,11 @@ export function CourseDetailDrawer({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenTeacher(data.course.mainTeacher!.name, data.course.mainTeacher!.id)
+                        onOpenTeacher(
+                          data.course.mainTeacher!.name,
+                          data.course.mainTeacher!.id,
+                          data.course.department
+                        )
                       }
                       title="查看该老师全部历史课程评分"
                       className="text-left font-normal text-secondary hover:text-accent hover:underline cursor-pointer"
@@ -617,9 +833,9 @@ export function CourseDetailDrawer({
                       暂无学期评分趋势数据
                     </div>
                   ) : (
-                    <React.Suspense fallback={<div role="status" className="grid h-44 place-items-center text-xs text-muted">正在绘制评分趋势…</div>}>
+                    <LazyRegion fallback={<div role="status" className="grid h-44 place-items-center text-xs text-muted">正在绘制评分趋势…</div>}>
                       <TrendChart trends={data.trends} />
-                    </React.Suspense>
+                    </LazyRegion>
                   )}
                 </Card>
               </div>
@@ -792,6 +1008,9 @@ export function CourseDetailDrawer({
                   )}
                 </div>
               </Card>
+
+              {/* Low-review (< 5 reviews): auto-expand teacher's other courses above reviews */}
+              {isLowReviewCourse && otherTeacherReferenceCard}
 
               {/* Reviews section with Keyword Search */}
               <div className="space-y-3">
@@ -996,6 +1215,9 @@ export function CourseDetailDrawer({
                   </div>
                 )}
               </div>
+
+              {/* Sufficient reviews (>= 5): collapsed teacher other-courses reference below reviews */}
+              {!isLowReviewCourse && otherTeacherReferenceCard}
             </>
           )}
         </div>

@@ -20,12 +20,16 @@ export function defaultRankedClasses(
 ): OfferedClassView[] {
   const picked = entry.offeredClasses.find((o) => o.picked);
   const targetGroup = groupName?.trim() || "";
-  const rest = entry.offeredClasses
+  const allOwnMajor = targetGroup
+    ? entry.offeredClasses.filter((o) => matchesGroup(o.lesson.jxbzc, targetGroup))
+    : [];
+  // When a major plan is set and the course has own-major sections, default strictly to own-major
+  // sections (e.g. if own major only has 2 classes, show those 2 without auto-padding an unrelated
+  // other-college section into #3). Users can still add cross-major backups manually.
+  const candidatePool = allOwnMajor.length > 0 ? allOwnMajor : entry.offeredClasses;
+  const rest = candidatePool
     .filter((o) => !picked || o.lesson.jxbId !== picked.lesson.jxbId)
     .sort((a, b) => {
-      const aInGroup = targetGroup && matchesGroup(a.lesson.jxbzc, targetGroup) ? 0 : 1;
-      const bInGroup = targetGroup && matchesGroup(b.lesson.jxbzc, targetGroup) ? 0 : 1;
-      if (aInGroup !== bInGroup) return aInGroup - bInGroup;
       const aConf = a.conflictsWith.length > 0 ? 1 : 0;
       const bConf = b.conflictsWith.length > 0 ? 1 : 0;
       if (aConf !== bConf) return aConf - bConf;

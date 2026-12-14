@@ -71,6 +71,7 @@ export interface CourseDetailPayload {
   reviews: ReviewItem[];
   trends: TrendPoint[];
   sameCodeCourses: CourseItem[];
+  sameTeacherCourses?: CourseItem[];
   offeredSemesters: string[];
   aiSummary: AiSummaryRecord | null;
 }

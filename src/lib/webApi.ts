@@ -509,6 +509,62 @@ function normalizeTrendPoints(raw: unknown): TrendPoint[] {
   return points;
 }
 
+/**
+ * Insert missing `same_teacher_courses` summaries without ever overwriting an existing
+ * cached course's ratings, reviews, or freshness timestamps. If an existing cached course
+ * lacks a valid positive `mainTeacher.id`, backfill only its `mainTeacher` field.
+ */
+function storeMissingTeacherSummaries(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rows: any[],
+  stars: Set<number>,
+  signal?: AbortSignal
+): Promise<CourseItem[]> {
+  if (!Array.isArray(rows) || !rows.length) return Promise.resolve([]);
+  return transact(STORE_COURSES, "readwrite", tx => {
+    signal?.throwIfAborted();
+    const store = tx.objectStore(STORE_COURSES);
+    const courses: CourseItem[] = [];
+    for (const raw of rows) {
+      const id = Number(raw?.id);
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      const read = store.get(id);
+      read.onsuccess = () => {
+        const prev = read.result as CourseItem | undefined;
+        if (!prev) {
+          const normalized = normalizeCourseItem(raw, null, stars);
+          store.put(normalized, id);
+          courses.push(normalized);
+          return;
+        }
+        const prevTid = prev.mainTeacher?.id ?? 0;
+        const incomingTid = Number(raw?.main_teacher?.id ?? 0);
+        if (
+          !(Number.isSafeInteger(prevTid) && prevTid > 0) &&
+          Number.isSafeInteger(incomingTid) &&
+          incomingTid > 0
+        ) {
+          const patched: CourseItem = {
+            ...prev,
+            mainTeacher: {
+              id: incomingTid,
+              code: String(raw.main_teacher.code || prev.mainTeacher?.code || ""),
+              name: repairTeacherName(String(raw.main_teacher.name || prev.mainTeacher?.name || "")),
+              title: String(raw.main_teacher.title || prev.mainTeacher?.title || ""),
+              department: String(raw.main_teacher.department || prev.mainTeacher?.department || ""),
+            },
+          };
+          store.put(patched, id);
+          courses.push(patched);
+          return;
+        }
+        courses.push(prev);
+      };
+    }
+    return () => courses;
+  });
+}
+
 function storeCourseSummaries(rows: any[], stars: Set<number>, signal?: AbortSignal): Promise<CourseItem[]> {
   if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(Number(row?.id)) || Number(row.id) <= 0)) {
     throw new Error("暂时无法读取课程列表，请稍后再试。");
@@ -1735,6 +1791,7 @@ export const webApi = {
     let course = cached.course;
     let sample = cached.sample;
     let related: CourseItem[] = [];
+    let teacherRelated: CourseItem[] = [];
     let reviewError: string | undefined;
     if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) || !reviewsFresh(course?.reviewsFetchedAt) || !sample) {
       const path = `/api/jcourse/course/${courseId}`;
@@ -1763,10 +1820,21 @@ export const webApi = {
         if (raw.rating?.count === 0 || Array.isArray(raw.rating?.distribution)) course.detailFetchedAt = nowIso();
         const summaries = (Array.isArray(raw.same_code_courses) ? raw.same_code_courses : [])
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          .filter((item: any) => item?.id && Number(item.id) !== courseId)
+          .filter((item: any) => Number.isSafeInteger(Number(item?.id)) && Number(item.id) > 0 && Number(item.id) !== courseId)
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           .map((item: any) => ({ ...item, code: item.code ?? course!.code }));
         if (summaries.length) related = await storeCourseSummaries(summaries, stars, signal);
+        const rawTid = Number(raw.main_teacher?.id ?? 0);
+        const validParentTeacher = Number.isSafeInteger(rawTid) && rawTid > 0 ? raw.main_teacher : undefined;
+        const teacherSummaries = (Array.isArray(raw.same_teacher_courses) ? raw.same_teacher_courses : [])
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .filter((item: any) => Number.isSafeInteger(Number(item?.id)) && Number(item.id) > 0 && Number(item.id) !== courseId)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((item: any) => ({
+            ...item,
+            main_teacher: item.main_teacher?.id > 0 ? item.main_teacher : validParentTeacher,
+          }));
+        if (teacherSummaries.length) teacherRelated = await storeMissingTeacherSummaries(teacherSummaries, stars, signal);
       }
       signal?.throwIfAborted();
       if (!course) throw new Error("未找到该课程数据");
@@ -1809,8 +1877,19 @@ export const webApi = {
     }
     if (!course) throw new Error("未找到该课程数据");
     const reviews = sample?.reviews ?? [];
-    const byId = new Map([...await getAllCachedCourses(), ...related]
+    const allCached = await getAllCachedCourses();
+    const byId = new Map([...allCached, ...related]
       .filter(c => c.code === course.code && c.id !== courseId).map(c => [c.id, c]));
+    const rawMainTeacherId = course.mainTeacher?.id ?? 0;
+    const mainTeacherId = Number.isSafeInteger(rawMainTeacherId) && rawMainTeacherId > 0 ? rawMainTeacherId : null;
+    const teacherById = new Map(
+      [...allCached, ...teacherRelated]
+        .filter(c => c.id !== courseId && mainTeacherId !== null && c.mainTeacher?.id === mainTeacherId)
+        .map(c => [c.id, { ...c, starred: stars.has(c.id) }])
+    );
+    const sameTeacherCourses = [...teacherById.values()].sort(
+      (a, b) => (b.rating.count - a.rating.count) || (b.rating.score - a.rating.score)
+    );
     const offeredSemesters = [...new Set([...(sample?.offeredSemesters ?? []), course.lastSemester,
       ...reviews.map(r => r.semester)].filter(Boolean))].sort((a, b) => b.localeCompare(a));
     const version = sampleVersion(course, reviews);
@@ -1819,6 +1898,7 @@ export const webApi = {
     return {
       course: { ...course, starred: stars.has(courseId) }, reviews, trends: sample?.trends ?? [],
       sameCodeCourses: [...byId.values()].sort((a, b) => b.rating.score - a.rating.score),
+      sameTeacherCourses,
       offeredSemesters, aiSummary, reviewError,
     };
   },

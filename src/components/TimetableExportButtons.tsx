@@ -16,6 +16,7 @@ import {
 import { ActionTooltip, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/tauri";
 import { buildScheduleGridBlocks, courseColorMap } from "@/lib/timetable";
+import { checkWebVersion, isChunkLoadError, notifyWebUpdateAvailable } from "@/lib/webVersionCheck";
 import { cn } from "@/lib/utils";
 import type { WatchlistSchedulePayload } from "@/types/ipc";
 
@@ -172,6 +173,16 @@ export function TimetableExportButtons({
         });
       }
     } catch (error) {
+      if (isChunkLoadError(error)) {
+        const res = typeof __APP_BUILD_ID__ === "string"
+          ? await checkWebVersion(__APP_BUILD_ID__)
+          : "unavailable";
+        if (res === "available") {
+          notifyWebUpdateAvailable();
+          setMessage({ text: "源课刚发布新版，刷新页面后再导出即可。", ok: false });
+          return;
+        }
+      }
       setMessage({
         text:
           error instanceof Error && /[\u3400-\u9fff]/.test(error.message)

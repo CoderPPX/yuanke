@@ -43,6 +43,7 @@ import {
 } from "@/components/OverlapGuideInspector";
 import { cn } from "@/lib/utils";
 import { effectiveConflictsForClass, isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
+import { LOW_REVIEW_THRESHOLD } from "@/lib/teacherReference";
 import type {
   CourseItem,
   OfferedClassView,
@@ -112,7 +113,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   onPickClass: (code: string, jxbId: string | null) => Promise<void>;
   onToggleStar: (courseId: number) => Promise<void>;
   onOpenCourse: (courseId: number) => void;
-  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
   onBrowseSlot?: (day: number, period: number) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
@@ -377,7 +378,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       return;
     }
     setMobileShelfOpen(true);
-    shelfRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    requestAnimationFrame(() => {
+      shelfRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
   return (
@@ -386,7 +389,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       <div
         ref={shelfRef}
         className={cn(
-          "grid transition-[grid-template-rows,opacity,margin] duration-180 ease-out",
+          "scroll-mt-14 grid transition-[grid-template-rows,opacity,margin] duration-180 ease-out",
           flexibleEntries.length > 0 ? "mb-4 grid-rows-[1fr] opacity-100" : "mb-0 grid-rows-[0fr] opacity-0 pointer-events-none"
         )}
         aria-hidden={flexibleEntries.length === 0}
@@ -404,8 +407,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                   <Clock className="h-3.5 w-3.5 shrink-0" />
                   待选时段 · {flexibleEntries.length} 门
                 </span>
-                <span className="truncate text-[12px] font-medium text-foreground/85">
-                  以下课程可选时段较多，暂未铺进课表；点卡片可直接在课表上预览并选班
+                <span className="text-[11.5px] leading-snug text-foreground/80">
+                  可选时段较多，点卡片可在课表上预览并选班
                 </span>
               </div>
               <span className="lg:hidden inline-flex items-center gap-1 text-[11px] font-medium text-warn shrink-0">
@@ -486,9 +489,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           desktopInspectorOpen ? "grid-cols-[minmax(0,1fr)_320px] gap-x-4" : "grid-cols-[minmax(0,1fr)_0px] gap-x-0"
         )}
       >
-        {/* Timetable Card */}
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 md:px-4 py-2.5">
+        {/* Timetable Card (overflow-x-clip preserves rounded corners while allowing sticky header below top bar) */}
+        <Card className="overflow-x-clip">
+          <div className="sticky top-12 z-10 flex flex-wrap items-center justify-between gap-2 rounded-t-2xl border-b border-border bg-surface/95 px-3.5 md:px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
               <Calendar className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="font-semibold text-foreground whitespace-nowrap">
@@ -505,7 +508,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                       : "点击查看上方待选时段课程"
                   }
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                    "inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-normal text-left break-words leading-snug",
                     flexibleEntries.length === 1 && activeCode === flexibleEntries[0].code
                       ? "border-accent bg-accent-soft text-accent"
                       : "border-warn/40 bg-warn-soft text-warn hover:border-warn/70 hover:bg-warn/15"
@@ -830,9 +833,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 ))}
               </div>
 
-              {/* Grid Body */}
+              {/* Grid Body (isolated stacking context so z-10/z-15/z-20 blocks never paint over sticky timetable header) */}
               <div
-                className="relative grid"
+                className="relative isolate grid"
                 style={{
                   gridTemplateColumns: `54px repeat(${visibleDays}, minmax(0, 1fr))`,
                   height: `${PERIOD_TIMES.length * ROW_HEIGHT}px`,
@@ -1628,7 +1631,7 @@ function CourseSlotInspector({
   onPick: (jxbId: string | null) => void;
   onToggleStar: (courseId: number) => Promise<void>;
   onOpenCourse: (courseId: number) => void;
-  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
   onBrowseSlot?: (day: number, period: number) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
@@ -1798,6 +1801,7 @@ function CourseSlotInspector({
             highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
             matchesClickedSlot={Boolean(focusedPattern && timePattern(oc) === focusedPattern)}
             courseSynced={entry.allCachedCourses.length > 0}
+            courseDepartment={entry.department || oc.lesson.department}
             isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
             busy={busyJxb !== null}
             onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
@@ -1842,6 +1846,7 @@ function CourseSlotInspector({
               highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
               matchesClickedSlot={Boolean(focusedPattern && timePattern(oc) === focusedPattern)}
               courseSynced={entry.allCachedCourses.length > 0}
+              courseDepartment={entry.department || oc.lesson.department}
               isMajorGroup={false}
               busy={busyJxb !== null}
               onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
@@ -1970,6 +1975,7 @@ function OfferedClassCard({
   highlightRef,
   matchesClickedSlot = false,
   courseSynced,
+  courseDepartment,
   isMajorGroup,
   busy,
   onPick,
@@ -1985,18 +1991,25 @@ function OfferedClassCard({
   highlightRef?: React.RefObject<HTMLDivElement | null>;
   matchesClickedSlot?: boolean;
   courseSynced: boolean;
+  courseDepartment?: string;
   isMajorGroup: boolean;
   busy: boolean;
   onPick: () => void;
   onToggleStar: (courseId: number) => Promise<void>;
   onOpenCourse: (courseId: number) => void;
-  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
   onHover?: (active: boolean) => void;
 }) {
   const course = oc.matchedCourse;
   const hasConflict = oc.conflictsWith.length > 0;
   const teacherDisplay = oc.lesson.mainTeacher || oc.lesson.teachers || "待定教师";
+  const authoritativeTeacherId =
+    course?.mainTeacher?.id && course.mainTeacher.id > 0
+      ? course.mainTeacher.id
+      : oc.lesson.mainTeacherId && oc.lesson.mainTeacherId > 0
+        ? oc.lesson.mainTeacherId
+        : null;
 
   return (
     <div
@@ -2017,7 +2030,7 @@ function OfferedClassCard({
             {onOpenTeacher && teacherDisplay !== "待定教师" ? (
               <button
                 type="button"
-                onClick={() => onOpenTeacher(teacherDisplay, course?.mainTeacher?.id ?? null)}
+                onClick={() => onOpenTeacher(teacherDisplay, authoritativeTeacherId, courseDepartment)}
                 title="点击查看该老师全部历史课程评分"
                 className="text-[13.5px] font-semibold text-foreground hover:text-accent hover:underline cursor-pointer text-left"
               >
@@ -2098,6 +2111,23 @@ function OfferedClassCard({
         </div>
       )}
 
+      {/* Low-review cross-course teacher reference cue (0 extra bulk requests) */}
+      {course &&
+        course.rating.count < LOW_REVIEW_THRESHOLD &&
+        hasJcourseKey &&
+        onOpenTeacher &&
+        teacherDisplay !== "待定教师" && (
+          <button
+            type="button"
+            onClick={() => onOpenTeacher(teacherDisplay, authoritativeTeacherId, courseDepartment)}
+            className="mt-2 inline-flex items-center gap-1 rounded-md border border-warn/30 bg-warn-soft/45 px-2 py-0.5 text-[11px] font-medium text-warn hover:border-warn/60 hover:bg-warn-soft cursor-pointer transition-colors"
+          >
+            {course.rating.count === 0
+              ? "本课暂无评价 · 查该老师其他课 →"
+              : `本课仅 ${course.rating.count} 条评价 · 查该老师其他课 →`}
+          </button>
+        )}
+
       {/* Conflict warning */}
       {hasConflict && (
         <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-bad-soft px-2.5 py-1.5 text-[11px] text-bad">
@@ -2135,6 +2165,15 @@ function OfferedClassCard({
               : hasJcourseKey
                 ? "获取此课评分 →"
                 : "看评分与趋势 →"}
+          </Button>
+        ) : hasJcourseKey && courseSynced && onOpenTeacher && teacherDisplay !== "待定教师" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-warn hover:bg-warn-soft/50 hover:text-warn"
+            onClick={() => onOpenTeacher(teacherDisplay, authoritativeTeacherId, courseDepartment)}
+          >
+            查老师其他课 →
           </Button>
         ) : null}
       </div>

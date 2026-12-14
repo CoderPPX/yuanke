@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, copyTextSafe } from "@/lib/tauri";
+import { effectiveConflictsForClass } from "@/lib/scheduleEngine";
 import {
   computeFirstChoicePickSync,
   reorderRankedIds,
@@ -120,9 +121,23 @@ export function RushListPanel({
     [rushReady, queryClient, schedule.watchlistId, schedule.termId]
   );
 
+  // Enrich offered classes with live fixed-plus-picked grid conflicts so Rush List default
+  // ranking and conflict warnings stay 100% consistent with the weekly timetable.
+  const enrichedEntries = React.useMemo(() => {
+    return schedule.entries.map((entry) => ({
+      ...entry,
+      offeredClasses: entry.offeredClasses.map((oc) => {
+        const live = effectiveConflictsForClass(oc.lesson, schedule.entries, schedule.groupName);
+        if (live.length === 0) return oc;
+        const merged = [...new Set([...oc.conflictsWith, ...live])];
+        return merged.length === oc.conflictsWith.length ? oc : { ...oc, conflictsWith: merged };
+      }),
+    }));
+  }, [schedule.entries, schedule.groupName]);
+
   const entryByCode = React.useMemo(
-    () => new Map(schedule.entries.map((e) => [e.code, e])),
-    [schedule.entries]
+    () => new Map(enrichedEntries.map((e) => [e.code, e])),
+    [enrichedEntries]
   );
 
   const excludedSet = React.useMemo(

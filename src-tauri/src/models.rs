@@ -88,6 +88,8 @@ pub struct CourseDetailPayload {
     pub reviews: Vec<ReviewItem>,
     pub trends: Vec<TrendPoint>,
     pub same_code_courses: Vec<CourseItem>,
+    #[serde(default)]
+    pub same_teacher_courses: Vec<CourseItem>,
     pub offered_semesters: Vec<String>,
     pub ai_summary: Option<AiSummaryRecord>,
 }
@@ -542,7 +544,7 @@ pub struct AuthUser {
     pub role: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct TeacherApiItem {
     pub id: i64,
     pub name: String,

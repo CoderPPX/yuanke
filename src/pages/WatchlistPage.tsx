@@ -1,6 +1,7 @@
 import React from "react";
 import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { LazyOverlay, LazyRegion } from "@/components/LazyOverlay";
+import { prefetchChunk } from "@/lib/webVersionCheck";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookmarkCheck,
@@ -97,7 +98,7 @@ export function WatchlistPage({
   loadingRatingCode?: string | null;
   syncProgress: SyncProgressEvent | null;
   onOpenCourse: (courseId: number) => void;
-  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onRequestCourseRating?: (code: string, teacherName: string, jxbId: string) => void;
   onRequestSyncWithKey?: (codes: string[] | null, forceRefresh: boolean) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
@@ -569,7 +570,7 @@ export function WatchlistPage({
             <SegmentedControl
               value={viewMode}
               onChange={(next) => {
-                if (next === "rush") void loadRushListPanel();
+                if (next === "rush") prefetchChunk(loadRushListPanel, __APP_BUILD_ID__);
                 setViewMode(next);
               }}
               options={[
@@ -582,8 +583,8 @@ export function WatchlistPage({
               variant="primary"
               size="sm"
               className="md:hidden shrink-0"
-              onMouseEnter={() => void loadImportWatchlistDialog()}
-              onFocus={() => void loadImportWatchlistDialog()}
+              onMouseEnter={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
+              onFocus={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
               onClick={() => openImportDialog("catalog")}
             >
               <Upload className="h-3.5 w-3.5" />
@@ -597,8 +598,8 @@ export function WatchlistPage({
                 variant="primary"
                 size="sm"
                 className="shrink-0"
-                onMouseEnter={() => void loadImportWatchlistDialog()}
-                onFocus={() => void loadImportWatchlistDialog()}
+                onMouseEnter={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
+                onFocus={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
                 onClick={() => openImportDialog("catalog")}
               >
                 <Upload className="h-3.5 w-3.5" />
@@ -611,8 +612,8 @@ export function WatchlistPage({
                 variant="outline"
                 size="sm"
                 className="shrink-0"
-                onMouseEnter={() => void loadScheduleToolsModal()}
-                onFocus={() => void loadScheduleToolsModal()}
+                onMouseEnter={() => prefetchChunk(loadScheduleToolsModal, __APP_BUILD_ID__)}
+                onFocus={() => prefetchChunk(loadScheduleToolsModal, __APP_BUILD_ID__)}
                 onClick={() => {
                   setToolsTab("smart_pick");
                   setToolsCategory("人文学科");
@@ -654,8 +655,8 @@ export function WatchlistPage({
                 size="sm"
                 className="shrink-0"
                 disabled={!schedule}
-                onMouseEnter={() => void loadTrialAuditModal()}
-                onFocus={() => void loadTrialAuditModal()}
+                onMouseEnter={() => prefetchChunk(loadTrialAuditModal, __APP_BUILD_ID__)}
+                onFocus={() => prefetchChunk(loadTrialAuditModal, __APP_BUILD_ID__)}
                 onClick={() => setTrialAuditOpen(true)}
               >
                 <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
@@ -1385,7 +1386,12 @@ export function WatchlistPage({
       {activeWatchlistId && detail && (
         <>
           {importOpen && (
-            <LazyOverlay>
+            <LazyOverlay
+              onClose={() => {
+                setImportOpen(false);
+                setIsOnboardingImport(false);
+              }}
+            >
               <ImportWatchlistDialog
                 open
                 onClose={() => {
@@ -1422,7 +1428,7 @@ export function WatchlistPage({
             </LazyOverlay>
           )}
           {trialAuditOpen && (
-            <LazyOverlay>
+            <LazyOverlay onClose={() => setTrialAuditOpen(false)}>
               <TrialAuditModal
                 open
                 schedule={schedule ?? null}
@@ -1443,7 +1449,7 @@ export function WatchlistPage({
             </LazyOverlay>
           )}
           {exportOpen && (
-            <LazyOverlay>
+            <LazyOverlay onClose={() => setExportOpen(false)}>
               <ExportDialog
                 open
                 onClose={() => setExportOpen(false)}
@@ -1458,7 +1464,7 @@ export function WatchlistPage({
             </LazyOverlay>
           )}
           {toolsOpen && (
-            <LazyOverlay>
+            <LazyOverlay onClose={() => setToolsOpen(false)}>
               <ScheduleToolsModal
                 open
                 hasJcourseKey={hasJcourseKey}

@@ -10,6 +10,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { api, copyTextSafe, isTauriRuntime, pickSaveFile } from "@/lib/tauri";
+import { checkWebVersion, isChunkLoadError, notifyWebUpdateAvailable } from "@/lib/webVersionCheck";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type { AiChatPackResult } from "@/types/ipc";
 import { Badge, Button, Input, Modal } from "@/components/ui/primitives";
@@ -92,6 +93,16 @@ export function ExportDialog({
       }, viewSignal.current);
       setPack(res);
     } catch (e) {
+      if (isChunkLoadError(e)) {
+        const res = typeof __APP_BUILD_ID__ === "string"
+          ? await checkWebVersion(__APP_BUILD_ID__)
+          : "unavailable";
+        if (res === "available") {
+          notifyWebUpdateAvailable();
+          setError("源课刚发布新版，请刷新页面后再导出（你的方案已安全保存）。");
+          return;
+        }
+      }
       setError(extractErrorMessage(e));
     } finally {
       setLoading(false);
@@ -151,6 +162,16 @@ export function ExportDialog({
             });
       setStatusMsg(`导出完成（共 ${res.rowCount} 条记录）：${res.filePath}`);
     } catch (e) {
+      if (isChunkLoadError(e)) {
+        const res = typeof __APP_BUILD_ID__ === "string"
+          ? await checkWebVersion(__APP_BUILD_ID__)
+          : "unavailable";
+        if (res === "available") {
+          notifyWebUpdateAvailable();
+          setError("源课刚发布新版，请刷新页面后再导出（你的方案已安全保存）。");
+          return;
+        }
+      }
       setError(extractErrorMessage(e));
     } finally {
       setLoading(false);

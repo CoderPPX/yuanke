@@ -1754,7 +1754,8 @@ test("property: auto-scheduler, rush-list defaults, inspector conflicts & multi-
   const conflictingOther = bioEntry.offeredClasses.find((c) => !lessonMatchesGroup(c.lesson.jxbzc, bioGroup) && effectiveConflictsForClass(c.lesson, bioEntries, bioGroup).length > 0);
   assert.ok(conflictingOther, "effectiveConflictsForClass must catch other-major BIO2206 colliding with unpicked fixed courses");
 
-  // #10: Rush list defaults for 2025钱学森班 ME2234 MUST prioritize own-major sections over other-college -01/-02/-03
+  // #10 + B2-RUSH-01: Rush list defaults for 2025钱学森班 ME2234 (3 own-major) and ME2220 (2 own-major)
+  // MUST include ONLY own-major sections (never auto-padding #3 with an unrelated other-college section!)
   const qianGroup = "2025机械与能源动力类(钱学森工程科学试点班)";
   const qianEntries = buildEntries(qianGroup);
   const me2234 = qianEntries.find((e) => e.code === "ME2234");
@@ -1763,6 +1764,13 @@ test("property: auto-scheduler, rush-list defaults, inspector conflicts & multi-
   assert.ok(
     rankedMe2234.every((c) => lessonMatchesGroup(c.lesson.jxbzc, qianGroup)),
     "all 3 default rush-list picks for ME2234 must be own-major sections"
+  );
+  const me2220 = qianEntries.find((e) => e.code === "ME2220");
+  const rankedMe2220 = defaultRankedClasses(me2220, qianGroup);
+  assert.equal(rankedMe2220.length, 2, "ME2220 only has 2 own-major sections; must NOT pad #3 with other-college section");
+  assert.ok(
+    rankedMe2220.every((c) => lessonMatchesGroup(c.lesson.jxbzc, qianGroup)),
+    "all default rush-list picks for ME2220 must be own-major sections"
   );
 
   // #12: Multi-pattern course (2025电子与计算机工程 MARX1205) hovering an other-major class MUST render a transient preview block
@@ -1789,4 +1797,75 @@ test("property: auto-scheduler, rush-list defaults, inspector conflicts & multi-
     hoveredBlocks.some((b) => b.code === "MARX1205" && b.candidateJxbId === otherMarx.lesson.jxbId),
     "hovering an other-major section of a multi-pattern course must render a transient preview block"
   );
+});
+
+test("property: summarizeOtherTeacherCourses and pickPreferredTeacherCandidate are safe, deduplicated, and homonym-aware", async () => {
+  const {
+    LOW_REVIEW_THRESHOLD,
+    summarizeOtherTeacherCourses,
+    pickPreferredTeacherCandidate,
+  } = await import("../src/lib/teacherReference.ts");
+
+  assert.equal(LOW_REVIEW_THRESHOLD, 5);
+  const mkCourse = (id, code, count, avg, score) => ({
+    id,
+    code,
+    name: `课程${id}`,
+    credit: 3,
+    department: "机械与动力工程学院",
+    language: "中文",
+    lastSemester: "2026-2027-1",
+    targetYears: [],
+    categories: [],
+    mainTeacher: { id: 99, name: "张伟", title: "教授", department: "机械与动力工程学院" },
+    rating: { count, avg, score, distribution: [0, 0, 0, 0, count] },
+    moderatorRemark: "",
+    starred: false,
+    cachedReviewCount: 0,
+  });
+
+  // Excludes currentCourseId AND 0-review courses from display list, deduplicates IDs, sorts by review count desc,
+  // records totalOtherCourses, and computes weighted average strictly over other reviewed courses
+  const summary = summarizeOtherTeacherCourses(
+    [
+      mkCourse(10, "ME1001", 1, 2.0, 2.0), // current course -> MUST be excluded from weightedAvg
+      mkCourse(20, "ME2001", 10, 4.8, 4.7),
+      mkCourse(20, "ME2001", 10, 4.8, 4.7), // duplicate -> deduplicated
+      mkCourse(30, "ME3001", 30, 4.4, 4.3),
+      mkCourse(40, "ME4001", 0, 0, 0), // zero-review course -> hidden from courses list, counted in totalOtherCourses
+    ],
+    10
+  );
+  assert.deepEqual(summary.courses.map((c) => c.id), [30, 20]);
+  assert.equal(summary.totalOtherCourses, 3);
+  assert.equal(summary.scoredCount, 2);
+  assert.equal(summary.totalReviews, 40);
+  assert.ok(Math.abs(summary.weightedAvg - (10 * 4.8 + 30 * 4.4) / 40) < 1e-9);
+
+  // When ALL other courses have 0 reviews, courses is empty and totalOtherCourses tracks count for plain-text notice
+  const allEmpty = summarizeOtherTeacherCourses([mkCourse(10, "ME1001", 0, 0, 0), mkCourse(40, "ME4001", 0, 0, 0)], 10);
+  assert.deepEqual(allEmpty.courses, []);
+  assert.equal(allEmpty.totalOtherCourses, 1);
+  assert.equal(allEmpty.weightedAvg, null);
+
+  // Homonym resolution prefers matching college (including SJTU shorthands like 机动), preserves ALL exact homonyms,
+  // and refuses to auto-select an unrelated fuzzy match when no exact name matches.
+  const homonyms = [
+    { id: 1, name: "张伟", department: "电子信息与电气工程学院", title: "副教授" },
+    { id: 2, name: "张伟", department: "机械与动力工程学院", title: "教授" },
+    { id: 3, name: "张伟明", department: "机械与动力工程学院", title: "讲师" },
+  ];
+  const resolved = pickPreferredTeacherCandidate(homonyms, "张伟", "机动");
+  assert.equal(resolved.exactMatch, true);
+  assert.equal(resolved.defaultId, 2);
+  assert.deepEqual(resolved.orderedCandidates.map((c) => c.id), [2, 1]);
+  // Without preferredDepartment, preserves upstream order among exact matches
+  const fallback = pickPreferredTeacherCandidate(homonyms, "张伟", "");
+  assert.equal(fallback.defaultId, 1);
+  assert.deepEqual(fallback.orderedCandidates.map((c) => c.id), [1, 2]);
+  // Non-exact fuzzy match MUST NOT auto-select an unrelated teacher
+  const fuzzyOnly = pickPreferredTeacherCandidate([homonyms[2]], "张伟", "机械与动力工程学院");
+  assert.equal(fuzzyOnly.exactMatch, false);
+  assert.equal(fuzzyOnly.defaultId, null);
+  assert.deepEqual(fuzzyOnly.orderedCandidates.map((c) => c.id), [3]);
 });

@@ -1114,6 +1114,16 @@ impl Db {
         Ok(rows)
     }
 
+    pub fn courses_by_teacher(&self, teacher_id: i64) -> Result<Vec<CourseItem>> {
+        let mut stmt = self.connection.prepare_cached(&format!(
+            "SELECT {COURSE_COLUMNS} {COURSE_FROM} WHERE c.main_teacher_id=?1 ORDER BY c.rating_count DESC, c.rating_score DESC, c.id ASC"
+        ))?;
+        let rows = stmt
+            .query_map([teacher_id], course_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub fn list_starred_courses(&self) -> Result<Vec<CourseItem>> {
         let mut stmt = self.connection.prepare_cached(&format!(
             "SELECT {COURSE_COLUMNS}, s.course_id AS saved_id
@@ -1208,19 +1218,51 @@ impl Db {
         {
             upsert_course(&tx, item, &timestamp, false)?;
         }
-        for item in detail
+        let parent_teacher = detail.main_teacher.clone().filter(|t| t.id > 0);
+        for mut item in detail
             .same_teacher_courses
             .take()
             .into_iter()
             .flatten()
             .filter(|course| course.id != id)
         {
-            if !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM courses WHERE id=?1)",
-                [item.id],
-                |row| row.get::<_, bool>(0),
-            )? {
-                upsert_course(&tx, item, &timestamp, false)?;
+            let incoming_teacher = item
+                .main_teacher
+                .as_ref()
+                .filter(|t| t.id > 0)
+                .cloned()
+                .or_else(|| parent_teacher.clone());
+            let existing_tid: Option<Option<i64>> = tx
+                .query_row(
+                    "SELECT main_teacher_id FROM courses WHERE id=?1",
+                    [item.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing_tid {
+                None => {
+                    item.main_teacher = incoming_teacher;
+                    upsert_course(&tx, item, &timestamp, false)?;
+                }
+                Some(cur_tid) if cur_tid.unwrap_or(0) <= 0 => {
+                    if let Some(teacher) = incoming_teacher {
+                        tx.execute(
+                            "UPDATE courses SET main_teacher_id=?1,
+                               main_teacher_name=CASE WHEN main_teacher_name='' THEN ?2 ELSE main_teacher_name END,
+                               main_teacher_title=CASE WHEN main_teacher_title='' THEN ?3 ELSE main_teacher_title END,
+                               main_teacher_department=CASE WHEN main_teacher_department='' THEN ?4 ELSE main_teacher_department END
+                             WHERE id=?5",
+                            params![
+                                teacher.id,
+                                teacher.name,
+                                teacher.title.unwrap_or_default(),
+                                teacher.department.unwrap_or_default(),
+                                item.id
+                            ],
+                        )?;
+                    }
+                }
+                Some(_) => {}
             }
         }
         upsert_course(&tx, detail, &timestamp, true)?;
@@ -1371,11 +1413,20 @@ impl Db {
             .into_iter()
             .filter(|other| other.id != id)
             .collect();
+        let same_teacher_courses = match course.main_teacher.as_ref().map(|t| t.id).filter(|tid| *tid > 0) {
+            Some(tid) => self
+                .courses_by_teacher(tid)?
+                .into_iter()
+                .filter(|other| other.id != id)
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(CourseDetailPayload {
             course,
             reviews: self.reviews(id)?,
             trends,
             same_code_courses,
+            same_teacher_courses,
             offered_semesters: semesters.into_iter().rev().collect(),
             ai_summary: self.latest_summary(id)?,
         })

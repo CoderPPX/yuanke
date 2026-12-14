@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ls } from "./web-test-env.mjs";
 import { createDesktopUpdater } from "../src/lib/updater.ts";
-import { checkWebVersion, startWebVersionMonitor, handlePreloadError } from "../src/lib/webVersionCheck.ts";
+import { checkWebVersion, startWebVersionMonitor, handlePreloadError, prefetchChunk, onWebUpdateAvailable } from "../src/lib/webVersionCheck.ts";
 
 const nativeUpdate = () => ({
   version: "1.1.0", currentVersion: "1.0.0", body: "改进排课体验",
@@ -178,17 +178,30 @@ test("通过实际桌面插件检查、下载和重启，响应缺少总大小�
   assert.deepEqual(commands, ["plugin:updater|check", "plugin:updater|download_and_install", "plugin:process|restart"]);
 });
 
-test("每个网页版本只自动刷新一次，无法保存刷新记录时交给页面提示", () => {
-  const store = new Map();
+test("跨部署资源缺失时不静默强刷，保留原始 chunk rejection 供 ErrorBoundary 捕获并触发受控更新提醒", async () => {
   let reloads = 0;
-  const page = { sessionStorage: { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v) },
-    location: { reload: () => reloads++ } };
-  for (const [build, automatic] of [["a", true], ["a", false], ["b", true], ["a", false]]) {
-    const event = new Event("vite:preloadError", { cancelable: true });
-    handlePreloadError(event, build, page);
-    assert.equal(event.defaultPrevented, automatic);
+  let notified = 0;
+  const page = { location: { reload: () => reloads++ } };
+  const event = new Event("vite:preloadError", { cancelable: true });
+  handlePreloadError(event, "old-build", page, {
+    check: async () => "available",
+    notify: () => notified++,
+  });
+  // Vite 6's __vitePreload resolves to `undefined` when defaultPrevented is true, which turns chunk errors into
+  // `TypeError: Cannot read properties of undefined`. Keeping defaultPrevented=false preserves the real chunk rejection.
+  assert.equal(event.defaultPrevented, false, "must NOT cancel vite:preloadError so Vite rethrows original chunk rejection");
+  assert.equal(reloads, 0, "must never force-reload an open user tab unprompted");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(notified, 1, "must notify controlled in-app update banner when new build exists");
+
+  // prefetchChunk must swallow rejected dynamic imports without unhandledRejection
+  let globalNotified = 0;
+  const unsub = onWebUpdateAvailable(() => globalNotified++);
+  try {
+    prefetchChunk(async () => { throw new Error("Failed to fetch dynamically imported module: /assets/Old.js"); });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(globalNotified, 0);
+  } finally {
+    unsub();
   }
-  page.sessionStorage.setItem = () => { throw Error(); };
-  handlePreloadError(new Event("vite:preloadError"), "c", page);
-  assert.equal(reloads, 2);
 });
