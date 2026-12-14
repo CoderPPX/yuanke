@@ -880,6 +880,55 @@ async function refreshCatalogMemory(termId: string) {
   return latest;
 }
 
+const GROUP_ALIASES: ReadonlyArray<[string, string]> = [
+  ["机动", "机械"],
+  ["电院", "电子信息"],
+  ["船建", "船舶"],
+  ["生医工", "生物医学工程"],
+  ["密院", "密西根"],
+  ["安泰", "经济"],
+  ["凯原", "法学"],
+];
+
+function normalizeGroupText(raw: string): string {
+  return raw
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s()（）\-—_·/]+/g, "");
+}
+
+function isOrderedSubsequence(needle: string, haystack: string): boolean {
+  let i = 0;
+  for (let j = 0; j < haystack.length && i < needle.length; j++) {
+    if (haystack[j] === needle[i]) i++;
+  }
+  return i === needle.length;
+}
+
+export function matchesCatalogGroupQuery(groupName: string, query: string): boolean {
+  const q = query.trim();
+  if (!q) return true;
+  const lowerName = groupName.normalize("NFKC").toLowerCase();
+  const lowerQ = q.normalize("NFKC").toLowerCase();
+  if (lowerName.includes(lowerQ)) return true;
+
+  let expanded = lowerQ.replace(/(^|\s)(2[0-9])(?!\d)/g, "$120$2");
+  for (const [alias, target] of GROUP_ALIASES) {
+    if (expanded.includes(alias)) expanded = expanded.replaceAll(alias, target);
+  }
+  const normName = normalizeGroupText(lowerName);
+  const tokens = expanded.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    return tokens.every((tok) => {
+      const nt = normalizeGroupText(tok).replace(/班$/, "");
+      return !nt || normName.includes(nt) || isOrderedSubsequence(nt, normName);
+    });
+  }
+  const normQ = normalizeGroupText(expanded).replace(/班$/, "");
+  if (!normQ) return true;
+  return normName.includes(normQ) || isOrderedSubsequence(normQ, normName);
+}
+
 function indexCatalog(catalog: StoredCatalog, db: Promise<IDBDatabase> | null): IndexedCatalog {
   const byCode = new Map<string, CatalogLesson[]>();
   const byGroup = new Map<string, CatalogLesson[]>();
@@ -897,8 +946,8 @@ function indexCatalog(catalog: StoredCatalog, db: Promise<IDBDatabase> | null): 
     if (codeArr) codeArr.push(l);
     else byCode.set(l.code, [l]);
 
-    const nature = l.courseNature ?? "";
-    const isReq = nature.includes("必修");
+    const nature = (l.courseNature ?? "").trim();
+    const isReq = nature === "" || nature.includes("必修");
     const isLim = nature.includes("限选");
     const groupNames = catalogGroupNames(l.jxbzc);
     for (let g = 0; g < groupNames.length; g++) {
@@ -2015,15 +2064,18 @@ export const webApi = {
     if (!indexed) return [];
     const q = (query || "").trim().toLowerCase();
     if (!q) return indexed.groups.slice(0, 60);
-    const out: CatalogGroupOption[] = [];
+    const exact: CatalogGroupOption[] = [];
+    const fuzzy: CatalogGroupOption[] = [];
     for (let i = 0; i < indexed.groups.length; i++) {
       const g = indexed.groups[i];
       if (g.name.toLowerCase().includes(q)) {
-        out.push(g);
-        if (out.length >= 60) break;
+        exact.push(g);
+      } else if (matchesCatalogGroupQuery(g.name, q)) {
+        fuzzy.push(g);
       }
+      if (exact.length >= 60) break;
     }
-    return out;
+    return [...exact, ...fuzzy].slice(0, 60);
   },
 
   async queryCatalogLessons(input: CatalogQueryInput): Promise<CatalogQueryResult> {
@@ -2088,9 +2140,11 @@ export const webApi = {
     const data = indexed?.catalog ?? null;
     const codes = new Set<string>();
     for (const l of indexed?.byGroup.get(params.groupName) ?? []) {
+      const nature = (l.courseNature ?? "").trim();
       if (
-        l.courseNature.includes("必修") ||
-        (params.includeLimitedElective && l.courseNature.includes("限选"))
+        nature === "" ||
+        nature.includes("必修") ||
+        (params.includeLimitedElective && nature.includes("限选"))
       ) {
         codes.add(l.code);
       }

@@ -1559,3 +1559,28 @@ test("property: landing page retains 01-04 stage numbers and 闵行校区 on 390
     "server/landing/index.html must show 闵行校区 in mobile stage footer"
   );
 });
+
+// =============================================================================
+// Property 29: 2026-2027_2 unlabeled major courses (empty kcxzmc) & shorthand group search
+// =============================================================================
+test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动钱学森班 and 2026-2027_2 keeps unlabeled major courses", async () => {
+  const { matchesCatalogGroupQuery } = await import("../src/lib/webApi.ts");
+  const target = "2025机械与能源动力类(钱学森工程科学试点班)";
+  for (const q of ["25机动钱学森班", "25钱学森", "25 钱学森", "2025机械与能源动力类", "钱学森"]) {
+    assert.equal(matchesCatalogGroupQuery(target, q), true, `query "${q}" must match "${target}"`);
+  }
+  assert.equal(matchesCatalogGroupQuery("2025电子信息类", "25电院"), true);
+  assert.equal(matchesCatalogGroupQuery("2024机械动力类", "25机动钱学森班"), false);
+
+  const rows = JSON.parse(fs.readFileSync(path.join(ROOT, "public/catalog/2026-2027_2.json"), "utf8"));
+  const qianCourses = new Set(
+    rows
+      .filter((r) => String(r.jxbzc || "").split(/[;；]/).map((s) => s.trim()).includes(target))
+      .filter((r) => {
+        const nat = String(r.kcxzmc || "").trim();
+        return nat === "" || nat.includes("必修") || nat.includes("限选");
+      })
+      .map((r) => r.kch)
+  );
+  assert.ok(qianCourses.size >= 8, `expected >= 8 major courses for ${target}, got ${qianCourses.size}`);
+});

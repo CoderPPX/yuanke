@@ -160,6 +160,82 @@ pub struct CourseData {
     pub ai_summary: Option<AiSummaryRecord>,
 }
 
+fn normalize_group_text(raw: &str) -> String {
+    raw.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | '（' | '）' | '-' | '—' | '_' | '·' | '/'))
+        .collect()
+}
+
+fn is_ordered_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut n_chars = needle.chars();
+    let Some(mut cur) = n_chars.next() else {
+        return true;
+    };
+    for h in haystack.chars() {
+        if h == cur {
+            if let Some(next) = n_chars.next() {
+                cur = next;
+            } else {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn expand_group_query_token(tok: &str) -> String {
+    let mut s = tok.to_lowercase();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0] == b'2'
+        && bytes[1].is_ascii_digit()
+        && (bytes.len() == 2 || !bytes[2].is_ascii_digit())
+    {
+        s = format!("20{s}");
+    }
+    for (alias, target) in [
+        ("机动", "机械"),
+        ("电院", "电子信息"),
+        ("船建", "船舶"),
+        ("生医工", "生物医学工程"),
+        ("密院", "密西根"),
+        ("安泰", "经济"),
+        ("凯原", "法学"),
+    ] {
+        if s.contains(alias) {
+            s = s.replace(alias, target);
+        }
+    }
+    s
+}
+
+fn matches_group_query(group_name: &str, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let lower_name = group_name.to_lowercase();
+    let lower_q = q.to_lowercase();
+    if lower_name.contains(&lower_q) {
+        return true;
+    }
+    let norm_name = normalize_group_text(&lower_name);
+    let tokens: Vec<&str> = lower_q.split_whitespace().collect();
+    if tokens.len() > 1 {
+        return tokens.iter().all(|tok| {
+            let expanded = expand_group_query_token(tok);
+            let nt = normalize_group_text(&expanded);
+            let nt = nt.strip_suffix('班').unwrap_or(&nt);
+            nt.is_empty() || norm_name.contains(nt) || is_ordered_subsequence(nt, &norm_name)
+        });
+    }
+    let expanded = expand_group_query_token(&lower_q);
+    let norm_q = normalize_group_text(&expanded);
+    let norm_q = norm_q.strip_suffix('班').unwrap_or(&norm_q);
+    norm_q.is_empty() || norm_name.contains(norm_q) || is_ordered_subsequence(norm_q, &norm_name)
+}
+
 impl Db {
     pub fn open(data_dir: &Path) -> Result<Self> {
         fs::create_dir_all(data_dir)?;
@@ -677,10 +753,10 @@ impl Db {
             let code: String = row.get(0)?;
             let composition: String = row.get(1)?;
             let nature: String = row.get(2)?;
-            let is_req = nature.contains("必修");
+            let is_req = nature.trim().is_empty() || nature.contains("必修");
             let is_lim = nature.contains("限选");
             for name in group_names(&composition).collect::<BTreeSet<_>>() {
-                if query.is_empty() || name.to_lowercase().contains(&query) {
+                if query.is_empty() || matches_group_query(name, &query) {
                     let (lesson_count, codes, req_codes, req_lim_codes) =
                         groups.entry(name.to_owned()).or_default();
                     *lesson_count += 1;
@@ -950,7 +1026,7 @@ impl Db {
         let codes = {
             let mut stmt = tx.prepare_cached(
                 "SELECT code,jxbzc FROM catalog_lessons WHERE term_id=?1
-                   AND (instr(course_nature, '必修')>0 OR (?2 AND instr(course_nature, '限选')>0))",
+                   AND (trim(course_nature)='' OR instr(course_nature, '必修')>0 OR (?2 AND instr(course_nature, '限选')>0))",
             )?;
             let mut rows = stmt.query(params![term_id, include_limited_elective])?;
             let mut codes = BTreeSet::new();
