@@ -1581,6 +1581,8 @@ test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动�
     assert.equal(matchesCatalogGroupQuery(target, q), true, `query "${q}" must match "${target}"`);
   }
   assert.equal(matchesCatalogGroupQuery("2025电子信息类", "25电院"), true);
+  assert.equal(matchesCatalogGroupQuery("2026经济管理试验班", "2026经管试验班"), true);
+  assert.equal(matchesCatalogGroupQuery("2026经济管理试验班", "26安泰"), true);
   assert.equal(matchesCatalogGroupQuery("2024机械动力类", "25机动钱学森班"), false);
 
   const rows = JSON.parse(fs.readFileSync(path.join(ROOT, "public/catalog/2026-2027_2.json"), "utf8"));

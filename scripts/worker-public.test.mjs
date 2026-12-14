@@ -268,3 +268,58 @@ test("upstream 429 with empty JSON body preserves HTTP 429 and Retry-After inste
   assert.equal(response.headers.get("retry-after"), "30");
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
+
+test("scheduled cron syncs updated public Course+ terms to KV and skips unchanged terms", async t => {
+  const store = new Map();
+  let updatedAt = "2026-12-13";
+  let lessonCount = 1;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.endsWith("lessonData_index.json")) {
+      return Response.json([
+        { year: "2025-2026", semester: "2", updated_at: "2025-12-15", secret: "drop" },
+        { year: "2026-2027", semester: "1", updated_at: "2026-12-13" },
+        { year: "2026-2027", semester: "2", updated_at: updatedAt },
+      ]);
+    }
+    if (href.endsWith("lessonData_2026-2027_2.json")) {
+      return Response.json(Array.from({ length: lessonCount }, (_, i) => ({
+        kch: `PE00${i}`, kcmc: "体育", secret: "drop",
+      })));
+    }
+    if (href.endsWith("lessonData_2026-2027_1.json")) {
+      return Response.json([{ kch: "ME1001", kcmc: "导论" }]);
+    }
+    return new Response("not found", { status: 404 });
+  });
+  const env = {
+    YUANKE_SNAPSHOT: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => { store.set(k, v); },
+    },
+  };
+  await worker.scheduled({}, env, {});
+  assert.ok(store.has("catalog:index"));
+  assert.ok(store.has("catalog:term:2026-2027_2"));
+  assert.ok(store.has("catalog:term:2026-2027_1"));
+  assert.equal(store.has("catalog:term:2025-2026_2"), false);
+  assert.equal(JSON.parse(store.get("catalog:term:2026-2027_2"))[0].secret, undefined);
+
+  // Second run with unchanged updated_at fetches ONLY lessonData_index.json
+  calls.length = 0;
+  await worker.scheduled({}, env, {});
+  assert.deepEqual(calls, ["https://geek.sjtu.edu.cn/course-plus-data/lessonData_index.json"]);
+
+  // Third run after Course+ updates 2026-2027_2 re-fetches ONLY 2026-2027_2
+  updatedAt = "2026-12-15";
+  lessonCount = 2;
+  calls.length = 0;
+  await worker.scheduled({}, env, {});
+  assert.deepEqual(calls, [
+    "https://geek.sjtu.edu.cn/course-plus-data/lessonData_index.json",
+    "https://geek.sjtu.edu.cn/course-plus-data/lessonData_2026-2027_2.json",
+  ]);
+  assert.equal(JSON.parse(store.get("catalog:term:2026-2027_2")).length, 2);
+});

@@ -886,9 +886,21 @@ const GROUP_ALIASES: ReadonlyArray<[string, string]> = [
   ["船建", "船舶"],
   ["生医工", "生物医学工程"],
   ["密院", "密西根"],
-  ["安泰", "经济"],
+  ["安泰", "经济管理"],
+  ["经管", "经济管理"],
+  ["农生", "农业与生物"],
+  ["药院", "药学"],
+  ["化院", "化学"],
+  ["物院", "物理"],
+  ["数院", "数学"],
+  ["外院", "外国语"],
   ["凯原", "法学"],
 ];
+const GROUP_ALIAS_MAP = new Map(GROUP_ALIASES);
+const GROUP_ALIAS_RE = new RegExp(
+  GROUP_ALIASES.map(([k]) => k).join("|"),
+  "g"
+);
 
 function normalizeGroupText(raw: string): string {
   return raw
@@ -913,9 +925,7 @@ export function matchesCatalogGroupQuery(groupName: string, query: string): bool
   if (lowerName.includes(lowerQ)) return true;
 
   let expanded = lowerQ.replace(/(^|\s)(2[0-9])(?!\d)/g, "$120$2");
-  for (const [alias, target] of GROUP_ALIASES) {
-    if (expanded.includes(alias)) expanded = expanded.replaceAll(alias, target);
-  }
+  expanded = expanded.replace(GROUP_ALIAS_RE, (m) => GROUP_ALIAS_MAP.get(m) ?? m);
   const normName = normalizeGroupText(lowerName);
   const tokens = expanded.split(/\s+/).filter(Boolean);
   if (tokens.length > 1) {

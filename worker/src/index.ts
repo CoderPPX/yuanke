@@ -2,7 +2,10 @@ import { echoesKey, publicFields } from "../../server/public-fields.mjs";
 
 interface Env {
   ALLOWED_ORIGINS?: string;
-  YUANKE_SNAPSHOT?: { get(key: string, type: "text"): Promise<unknown> };
+  YUANKE_SNAPSHOT?: {
+    get(key: string, type: "text"): Promise<unknown>;
+    put?(key: string, value: string): Promise<void>;
+  };
   ASSETS?: { fetch(request: Request): Promise<Response> };
 }
 
@@ -253,6 +256,79 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   }
 }
 
+async function fetchPublicCatalogJson(file: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(new URL(file, CATALOG), {
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+    if (!res.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+      throw new Error("Non-JSON catalog response");
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sortIndexDesc(rows: Array<{ year: string; semester: string | number; updated_at?: string }>) {
+  return [...rows].sort((a, b) => {
+    const cmpYear = b.year.localeCompare(a.year);
+    if (cmpYear !== 0) return cmpYear;
+    return Number(b.semester) - Number(a.semester);
+  });
+}
+
+async function syncPublicCatalogSnapshot(env: Env): Promise<{ updatedTerms: string[]; indexUpdated: boolean }> {
+  const kv = env.YUANKE_SNAPSHOT;
+  if (!kv || typeof kv.put !== "function") return { updatedTerms: [], indexUpdated: false };
+
+  const rawIndex = await fetchPublicCatalogJson("lessonData_index.json");
+  const cleanIndex = catalogRows("index", rawIndex) as Array<{ year: string; semester: string | number; updated_at?: string }>;
+
+  const prevUpdated = new Map<string, string>();
+  let prevIndexText: string | null = null;
+  try {
+    const existing = await kv.get("catalog:index", "text");
+    if (typeof existing === "string") {
+      prevIndexText = existing;
+      const parsed = JSON.parse(existing);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.year === "string" && item.semester != null) {
+            prevUpdated.set(`${item.year}_${item.semester}`, String(item.updated_at ?? ""));
+          }
+        }
+      }
+    }
+  } catch { /* ignore corrupt existing index */ }
+
+  const latestTwo = sortIndexDesc(cleanIndex).slice(0, 2);
+  const updatedTerms: string[] = [];
+  for (const term of latestTwo) {
+    const termId = `${term.year}_${term.semester}`;
+    const nextStamp = String(term.updated_at ?? "");
+    const existingTerm = prevUpdated.has(termId) ? await kv.get(`catalog:term:${termId}`, "text").catch(() => null) : null;
+    if (existingTerm && prevUpdated.get(termId) === nextStamp) continue;
+
+    const rawTerm = await fetchPublicCatalogJson(`lessonData_${termId}.json`);
+    const cleanTerm = catalogRows("term", rawTerm);
+    await kv.put(`catalog:term:${termId}`, JSON.stringify(cleanTerm));
+    updatedTerms.push(termId);
+  }
+
+  const nextIndexText = JSON.stringify(cleanIndex);
+  const indexUpdated = nextIndexText !== prevIndexText;
+  if (indexUpdated || updatedTerms.length > 0) {
+    await kv.put("catalog:index", nextIndexText);
+  }
+  return { updatedTerms, indexUpdated };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -265,5 +341,12 @@ export default {
       : await handle(request, env, ctx);
     const isPublicCatalog = request.method === "GET" && url.pathname.startsWith("/api/catalog/");
     return withCors(response, origin, isPublicCatalog);
+  },
+  async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
+    const task = syncPublicCatalogSnapshot(env).catch((err) => {
+      console.error("[catalog-cron] sync failed:", err instanceof Error ? err.message : String(err));
+    });
+    if (typeof ctx?.waitUntil === "function") ctx.waitUntil(task);
+    else await task;
   },
 };
