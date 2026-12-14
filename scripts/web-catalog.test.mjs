@@ -164,19 +164,19 @@ test("远端正文不可用时，静态回退只记录随包版本，自定义�
   t.mock.method(globalThis, "fetch", async url => {
     requests.push(url);
     if (url.endsWith("/api/catalog/index")) return Response.json([
-      { year: "2026-2027", semester: "1", updated_at: "2026-12-01" },
+      { year: "2026-2027", semester: "1", updated_at: "2026-12-20" },
     ]);
     if (url.startsWith("/catalog/")) return staticFile(url);
     if (url.startsWith("https://custom.example/")) return Response.json([{ kch: "NEW" }]);
     return new Response("", { status: 503 });
   });
-  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-09-06");
+  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-12-13");
   assert.deepEqual(requests.splice(0), ["/api/catalog/index", "/api/catalog/term/" + term,
     "/catalog/index.json", "/catalog/" + term + ".json"]);
   setWebWorkerBaseUrl("https://custom.example/api/");
   t.after(() => ls.delete(workerKey));
   await webApi.listCatalogSemesters();
-  assert.equal((await webApi.syncCatalogSemester(term)).updatedAt, "2026-12-01");
+  assert.equal((await webApi.syncCatalogSemester(term)).updatedAt, "2026-12-20");
   assert.deepEqual(requests, ["https://custom.example/api/catalog/index", "https://custom.example/api/catalog/term/" + term]);
 });
 
@@ -284,10 +284,10 @@ test("评分接口断开时按专业导入、空格查通识、加课查冲突�
 
   const terms = await webApi.listCatalogSemesters();
   assert.deepEqual([terms.length, terms[0].termId, terms[0].updatedAt, terms[0].firstDay],
-    [29, term, "2026-09-06", "2026-09-14"]);
+    [30, "2026-2027_2", "2026-12-13", "2027-02-17"]);
   assert.deepEqual(requests, ["/catalog/index.json"]);
   const synced = await webApi.syncCatalogSemester(term);
-  assert.equal(synced.updatedAt, "2026-09-06");
+  assert.equal(synced.updatedAt, "2026-12-13");
   const rows = await (await staticFile("/catalog/" + term + ".json")).json();
   assert.equal(rows.length, 5694);
   assert.equal(synced.lessonCount, new Set(rows.map(row => row.jxb_id)).size);
