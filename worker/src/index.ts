@@ -178,7 +178,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
   const resource = isIndex ? "index" : "term";
   const edge = typeof caches !== "undefined" ? (caches as CacheStorage & { default?: Cache }).default : undefined;
   const cacheUrl = new URL(url);
-  cacheUrl.searchParams.set("__proxy_version", "6");
+  cacheUrl.searchParams.set("__proxy_version", "7");
   const cacheKey = new Request(cacheUrl);
   const cached = await edge?.match(cacheKey).catch(() => undefined);
   if (cached) {
