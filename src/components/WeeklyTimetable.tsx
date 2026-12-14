@@ -21,6 +21,7 @@ import {
   nextStableCourseColors,
   layoutDayItems,
   buildScheduleGridBlocks,
+  countCourseTimePatterns,
   focusForBlock,
   getConflictingCodesFor,
   matchesGroupName,
@@ -360,10 +361,23 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     }
   };
 
+  const shelfRef = React.useRef<HTMLDivElement | null>(null);
+
+  const handleHeaderFlexibleClick = () => {
+    if (flexibleEntries.length === 1) {
+      const only = flexibleEntries[0];
+      setActiveCode(activeCode === only.code ? null : only.code);
+      return;
+    }
+    setMobileShelfOpen(true);
+    shelfRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
   return (
     <div>
       {/* Flexible / Multi-slot courses shelf (single-row on desktop + smooth collapse so deleting never snaps the grid) */}
       <div
+        ref={shelfRef}
         className={cn(
           "grid transition-[grid-template-rows,opacity,margin] duration-180 ease-out",
           flexibleEntries.length > 0 ? "mb-4 grid-rows-[1fr] opacity-100" : "mb-0 grid-rows-[0fr] opacity-0 pointer-events-none"
@@ -371,21 +385,23 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
         aria-hidden={flexibleEntries.length === 0}
       >
         <div className="overflow-hidden">
-          <Card className="p-3 md:p-3.5">
+          <Card className="border-warn/40 bg-warn-soft/55 p-3 md:p-3.5 shadow-xs">
             <button
               type="button"
               tabIndex={flexibleEntries.length === 0 ? -1 : undefined}
               onClick={() => setMobileShelfOpen((v) => !v)}
               className="flex w-full items-center justify-between gap-2 text-left md:cursor-default"
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span className="text-xs font-semibold text-foreground whitespace-nowrap">
-                  待定或可换时段的课程（{flexibleEntries.length} 门）
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-warn/15 px-2 py-0.5 text-[11.5px] font-semibold text-warn whitespace-nowrap">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  待选时段 · {flexibleEntries.length} 门
                 </span>
-                <span className="truncate text-[11.5px] text-muted">点选换时段</span>
+                <span className="truncate text-[12px] font-medium text-foreground/85">
+                  以下课程可选时段较多，暂未铺进课表；点卡片可直接在课表上预览并选班
+                </span>
               </div>
-              <span className="lg:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
+              <span className="lg:hidden inline-flex items-center gap-1 text-[11px] font-medium text-warn shrink-0">
                 {mobileShelfOpen ? "收起" : "展开"}
                 {mobileShelfOpen ? (
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -405,6 +421,14 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 const picked = entry.offeredClasses.find(c => c.picked);
                 const score = picked ? picked.matchedCourse?.rating.score : entry.bestOfferedScore;
                 const count = picked ? picked.matchedCourse?.rating.count ?? 0 : entry.totalReviews;
+                const { patternCount, classCount } = countCourseTimePatterns(entry, schedule.groupName);
+                const slotLabel = entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length)
+                  ? "已选班次时间待定"
+                  : patternCount > 0
+                    ? `${patternCount} 个可选时段`
+                    : classCount > 0
+                      ? "时间待定"
+                      : null;
                 return (
                   <button
                     key={entry.code}
@@ -414,10 +438,10 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                       "group inline-flex shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors cursor-pointer",
                       selected
                         ? "border-accent bg-accent-soft text-accent shadow-xs"
-                        : "border-border bg-surface-subtle/50 text-foreground hover:border-accent/40 hover:bg-surface-subtle"
+                        : "border-warn/30 bg-surface text-foreground hover:border-warn/60 hover:bg-warn-soft/30"
                     )}
                   >
-                    <span className="font-mono text-[11px] font-semibold text-accent">
+                    <span className={cn("font-mono text-[11px] font-semibold", selected ? "text-accent" : "text-warn")}>
                       {entry.code}
                     </span>
                     {canIdentifyCodes && isUnrecognizedCourse(entry) ? (
@@ -425,9 +449,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                     ) : entry.courseName && entry.courseName !== entry.code ? (
                       <span className="max-w-[160px] truncate font-medium">{entry.courseName}</span>
                     ) : null}
-                    {entry.offeredClasses.length > 0 && (
-                      <span className="text-[11px] text-muted">
-                        {entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length) ? "已选班次时间待定" : `${entry.offeredClasses.length} 班`}
+                    {slotLabel && (
+                      <span className={cn("text-[11px]", selected ? "text-accent/80" : "text-muted")}>
+                        {slotLabel}
                       </span>
                     )}
                     {score != null && count > 0 && (
@@ -437,6 +461,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                         size="sm"
                       />
                     )}
+                    <span className={cn("text-[11px] font-medium", selected ? "text-accent" : "text-warn")}>
+                      {selected ? "预览中" : "选时段 →"}
+                    </span>
                   </button>
                 );
               })}
@@ -461,6 +488,28 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 {schedule.termId ? `${schedule.termId.replace("_", " 第")}学期` : "周课表"}
               </span>
               {schedule.groupName && <Badge tone="accent">{schedule.groupName}</Badge>}
+              {flexibleEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleHeaderFlexibleClick}
+                  title={
+                    flexibleEntries.length === 1
+                      ? `点击在课表上展开「${flexibleEntries[0].courseName || flexibleEntries[0].code}」的可选时段`
+                      : "点击查看上方待选时段课程"
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                    flexibleEntries.length === 1 && activeCode === flexibleEntries[0].code
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-warn/40 bg-warn-soft text-warn hover:border-warn/70 hover:bg-warn/15"
+                  )}
+                >
+                  <Clock className="h-3 w-3 shrink-0" />
+                  {flexibleEntries.length === 1
+                    ? `+1 门待选时段：${flexibleEntries[0].courseName || flexibleEntries[0].code}`
+                    : `+${flexibleEntries.length} 门待选时段`}
+                </button>
+              )}
             </div>
 
             {/* Mobile right controls: Only-Picked + Day / Week Switcher */}

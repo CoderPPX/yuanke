@@ -447,6 +447,27 @@ function pushMergedBlocks(
 }
 
 /**
+ * Count distinct time patterns and class count for a course, scoped to the student's
+ * own major (`groupName`) when own-major classes exist, otherwise falling back to all classes.
+ */
+export function countCourseTimePatterns(
+  entry: ScheduleCourseEntry,
+  groupName?: string | null
+): { patternCount: number; classCount: number } {
+  const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
+  if (withSlots.length === 0) {
+    return { patternCount: 0, classCount: entry.offeredClasses.length };
+  }
+  const normalizedGroup = groupName?.trim() || "";
+  const groupClasses = normalizedGroup
+    ? withSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, normalizedGroup))
+    : [];
+  const candidates = groupClasses.length > 0 ? groupClasses : withSlots;
+  const patterns = new Set(candidates.map(timePattern));
+  return { patternCount: patterns.size, classCount: candidates.length };
+}
+
+/**
  * Compute standard weekly timetable blocks from a WatchlistSchedulePayload
  * (used by PNG image export from any tab without duplicating component state).
  */

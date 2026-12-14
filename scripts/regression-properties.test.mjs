@@ -1635,4 +1635,54 @@ test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动�
   // ME2234 must appear only once on Mon 3-4 (no duplicate other-college Wed odd-week option!)
   assert.equal(grid.filter((b) => b.code === "ME2234" && b.day === 1).length, 1);
   assert.equal(grid.filter((b) => b.code === "ME2234" && b.day === 3).length, 1);
+
+  // Also verify 2025机械动力类: EE2906 has 4 own-major lab time slots, stays deferred on the shelf when unfocused,
+  // reports 4 own-major patterns via countCourseTimePatterns, and renders all 4 own-major lab slots on focus.
+  const { countCourseTimePatterns } = await import("../src/lib/timetable.ts");
+  const meGroup = "2025机械动力类";
+  const meCourses = new Set(
+    rows
+      .filter((r) => String(r.jxbzc || "").split(/[;；]/).map((s) => s.trim()).includes(meGroup))
+      .filter((r) => {
+        const nat = String(r.kcxzmc || "").trim();
+        return nat === "" || nat.includes("必修") || nat.includes("限选");
+      })
+      .map((r) => r.kch)
+  );
+  const meEntries = [...meCourses].map((code) => {
+    const offered = allLessons.filter((l) => l.code === code);
+    return {
+      code,
+      courseName: offered[0]?.name ?? code,
+      credit: offered[0]?.credit ?? 0,
+      department: offered[0]?.department ?? "",
+      courseNature: offered[0]?.courseNature ?? "",
+      pickedJxbId: null,
+      allCachedCourses: [],
+      bestOfferedScore: null,
+      totalReviews: 0,
+      offeredClasses: offered.map((lesson) => ({
+        picked: false,
+        conflictsWith: [],
+        matchedCourse: null,
+        lesson,
+      })),
+    };
+  });
+  const meSchedule = {
+    watchlistId: "wl-me-2026-2",
+    termId: "2026-2027_2",
+    termUpdatedAt: "2026-12-13",
+    groupName: meGroup,
+    catalogSynced: true,
+    entries: meEntries,
+  };
+  const eeEntry = meEntries.find((e) => e.code === "EE2906");
+  assert.ok(eeEntry, "2025机械动力类 must include EE2906");
+  assert.equal(countCourseTimePatterns(eeEntry, meGroup).patternCount, 4, "EE2906 must report 4 own-major time slots");
+  const meGrid = buildScheduleGridBlocks(meSchedule);
+  assert.equal(meGrid.filter((b) => b.code === "EE2906").length, 0, "4-slot EE2906 stays on the amber shelf when unfocused");
+  assert.equal(meGrid.filter((b) => b.hasConflict).length, 0, "2025机械动力类 own-major grid must have 0 false conflicts");
+  const meGridFocused = buildScheduleGridBlocks(meSchedule, "EE2906");
+  assert.equal(meGridFocused.filter((b) => b.code === "EE2906").length, 4, "focusing EE2906 renders all 4 own-major lab slots");
 });

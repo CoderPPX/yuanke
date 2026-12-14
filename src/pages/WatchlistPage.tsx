@@ -774,8 +774,8 @@ export function WatchlistPage({
             已载入 <strong>{importTip.count}</strong> 门课
             {importTip.groupName ? `（${importTip.groupName}）` : ""}
             {importTip.overlapCount > 0
-              ? `，含不同方向/分级的多选一课程（${importTip.overlapCount} 组时间重叠）。`
-              : "，对照教务推荐课表：点多出的课可直接移出，漏课点右侧补课。"}
+              ? `，含不同方向/分级的多选一课程（${importTip.overlapCount} 组时间重叠）；体育/外语等板块课需另外选，可用「选课助手」或右侧补课添加。`
+              : "，对照教务推荐课表：多出的课点课卡移出，体育/外语等板块课需另外选，可用「选课助手」或右侧补课添加。"}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             {importTip.overlapCount > 0 ? (
