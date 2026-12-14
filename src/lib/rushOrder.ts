@@ -1,14 +1,31 @@
 import type { OfferedClassView, ScheduleCourseEntry } from "../types/ipc.ts";
 
+function matchesGroup(jxbzc: string | undefined, groupName: string | null | undefined): boolean {
+  const target = groupName?.trim();
+  if (!target || !jxbzc) return false;
+  return jxbzc
+    .split(/[;；]/)
+    .map((s) => s.trim())
+    .some((name) => name === target);
+}
+
 /**
  * Default ranked classes for a course before the user saves a custom order:
- * picked class (if any) always takes #1, followed by highest-rated non-conflicting backups.
+ * picked class (if any) always takes #1, followed by own-major non-conflicting backups,
+ * then highest-rated non-conflicting backups.
  */
-export function defaultRankedClasses(entry: ScheduleCourseEntry): OfferedClassView[] {
+export function defaultRankedClasses(
+  entry: ScheduleCourseEntry,
+  groupName?: string | null
+): OfferedClassView[] {
   const picked = entry.offeredClasses.find((o) => o.picked);
+  const targetGroup = groupName?.trim() || "";
   const rest = entry.offeredClasses
     .filter((o) => !picked || o.lesson.jxbId !== picked.lesson.jxbId)
     .sort((a, b) => {
+      const aInGroup = targetGroup && matchesGroup(a.lesson.jxbzc, targetGroup) ? 0 : 1;
+      const bInGroup = targetGroup && matchesGroup(b.lesson.jxbzc, targetGroup) ? 0 : 1;
+      if (aInGroup !== bInGroup) return aInGroup - bInGroup;
       const aConf = a.conflictsWith.length > 0 ? 1 : 0;
       const bConf = b.conflictsWith.length > 0 ? 1 : 0;
       if (aConf !== bConf) return aConf - bConf;
@@ -27,7 +44,8 @@ export function defaultRankedClasses(entry: ScheduleCourseEntry): OfferedClassVi
  */
 export function resolveRankedClasses(
   entry: ScheduleCourseEntry,
-  savedRankIds: string[] | undefined
+  savedRankIds: string[] | undefined,
+  groupName?: string | null
 ): OfferedClassView[] {
   const byId = new Map(entry.offeredClasses.map((o) => [o.lesson.jxbId, o]));
   let list: OfferedClassView[];
@@ -43,7 +61,7 @@ export function resolveRankedClasses(
       }
     }
   } else {
-    list = defaultRankedClasses(entry);
+    list = defaultRankedClasses(entry, groupName);
   }
 
   const picked = entry.offeredClasses.find((o) => o.picked);

@@ -46,7 +46,7 @@ const routes = {
   course: detail, courses: page(course), reviews: page(review),
   teacher: record('id name tid code department title', { courses: list(course) }),
   teachers: page(teacher), teacherCourses: page(course),
-  index: list(record('year semester updated_at first_day')),
+  index: list(record('year semester updated_at first_day rev')),
   term: list(record('kch kcmc jxb_id jxbmc xf kkxy zjs jszc sksj jxdd cdmc xqmc jxbzc kcxzmc xkbz xkrs jxbrs xqj jc zcd main_teacher_id zjsgh')),
 };
 

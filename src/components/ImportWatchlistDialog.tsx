@@ -469,7 +469,7 @@ export function ImportWatchlistDialog({
                 setSelectedGroup(null);
                 setError(null);
               }}
-              placeholder="输入年级、专业或行政班名称筛选（如 2024计算机、电院信息类、机械）…"
+              placeholder="输入年级、专业或行政班名称筛选（如 25机动、26经管、电院信息类）…"
               className="pl-8.5"
             />
           </div>

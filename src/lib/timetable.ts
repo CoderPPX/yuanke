@@ -651,6 +651,32 @@ export function buildScheduleGridBlocks(
       }, candidate.lesson.timeSlots, `${item.entry.code}-preview-${candidate.lesson.jxbId}`);
       if (seen.size === 7) break;
     }
+    // If user hovers an other-college class (outside own-major candidates) or a class beyond the 7-pattern cap
+    // while inspecting this multi-pattern course, append its transient live preview block too.
+    if (hoveredId && activeCode === item.entry.code) {
+      const hoveredCls = item.entry.offeredClasses.find(
+        (c) => c.lesson.jxbId === hoveredId && c.lesson.timeSlots.length > 0
+      );
+      if (hoveredCls && !seen.has(timePattern(hoveredCls))) {
+        const teacher = hoveredCls.lesson.mainTeacher || hoveredCls.lesson.teachers;
+        pushMergedBlocks(blocks, {
+          code: item.entry.code,
+          courseName: item.entry.courseName || item.entry.code,
+          pickedTeacher: teacher ? `${teacher} · 预览时段` : "预览时段",
+          teacherCount: item.entry.offeredClasses.length,
+          bestScore: hoveredCls.matchedCourse?.rating.score ?? null,
+          totalReviews: hoveredCls.matchedCourse?.rating.count ?? 0,
+          isPicked: false,
+          slotMode: "multi_preview",
+          patternCount: item.patternCount,
+          isAlternative: true,
+          candidateJxbId: hoveredCls.lesson.jxbId,
+          patternKey: timePattern(hoveredCls),
+          hasConflict: false,
+          entry: item.entry,
+        }, hoveredCls.lesson.timeSlots, `${item.entry.code}-hover-${hoveredCls.lesson.jxbId}`);
+      }
+    }
   }
 
   // Exploring an alternative does not change which classes occupy the timetable.

@@ -176,12 +176,21 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
     return /^\/api\/catalog\/term\/[^/]+$/.test(url.pathname)
       ? error(400, "学期 ID 格式无效") : error(404, "接口不存在");
   }
-  if (url.search) return error(400, "查询参数无效");
+  let requestedRev: string | null = null;
+  if (url.search) {
+    if (isIndex) return error(400, "查询参数无效");
+    const keys = [...url.searchParams.keys()];
+    const rev = url.searchParams.get("rev") ?? "";
+    if (keys.length !== 1 || keys[0] !== "rev" || !/^[A-Za-z0-9._-]{1,64}$/.test(rev)) {
+      return error(400, "查询参数无效");
+    }
+    requestedRev = rev;
+  }
   const id = term ? term[1] + "_" + term[2] : "index";
   const resource = isIndex ? "index" : "term";
   const edge = typeof caches !== "undefined" ? (caches as CacheStorage & { default?: Cache }).default : undefined;
   const cacheUrl = new URL(url);
-  cacheUrl.searchParams.set("__proxy_version", "7");
+  cacheUrl.searchParams.set("__proxy_version", "8");
   const cacheKey = new Request(cacheUrl);
   const cached = await edge?.match(cacheKey).catch(() => undefined);
   if (cached) {
@@ -190,11 +199,24 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
     return response;
   }
   try {
-    const snapshot = await env.YUANKE_SNAPSHOT?.get(isIndex ? "catalog:index" : "catalog:term:" + id, "text");
+    let snapshot: unknown = null;
+    let matchedRev = false;
+    if (!isIndex && requestedRev) {
+      snapshot = await env.YUANKE_SNAPSHOT?.get(`catalog:term:${id}:rev:${requestedRev}`, "text");
+      if (typeof snapshot === "string") matchedRev = true;
+    }
+    if (typeof snapshot !== "string") {
+      snapshot = await env.YUANKE_SNAPSHOT?.get(isIndex ? "catalog:index" : "catalog:term:" + id, "text");
+    }
     if (typeof snapshot === "string") {
-      const response = Response.json(catalogRows(resource, JSON.parse(snapshot)), {
-        headers: { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400", "X-Cache": "KV-HIT" },
-      });
+      const headers: Record<string, string> = {
+        "Cache-Control": matchedRev
+          ? "public, max-age=86400, immutable"
+          : "public, max-age=300, stale-while-revalidate=3600",
+        "X-Cache": "KV-HIT",
+      };
+      if (matchedRev && requestedRev) headers["X-Catalog-Rev"] = requestedRev;
+      const response = Response.json(catalogRows(resource, JSON.parse(snapshot)), { headers });
       if (edge && typeof ctx?.waitUntil === "function") {
         ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
       }
@@ -211,7 +233,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
       return error(503, "上游暂时触发安全校验，请稍后重试或使用桌面客户端");
     }
     const response = Response.json(catalogRows(resource, await upstream.json()), {
-      headers: { "Cache-Control": "public, max-age=21600", "X-Cache": "MISS" },
+      headers: { "Cache-Control": "public, max-age=300", "X-Cache": "MISS" },
     });
     if (edge && typeof ctx?.waitUntil === "function") {
       ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
@@ -275,7 +297,23 @@ async function fetchPublicCatalogJson(file: string): Promise<unknown> {
   }
 }
 
-function sortIndexDesc(rows: Array<{ year: string; semester: string | number; updated_at?: string }>) {
+async function shortContentHash(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 6))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+type IndexRow = {
+  year: string;
+  semester: string | number;
+  updated_at?: string;
+  first_day?: string;
+  rev?: string;
+};
+
+function sortIndexDesc(rows: IndexRow[]) {
   return [...rows].sort((a, b) => {
     const cmpYear = b.year.localeCompare(a.year);
     if (cmpYear !== 0) return cmpYear;
@@ -283,14 +321,14 @@ function sortIndexDesc(rows: Array<{ year: string; semester: string | number; up
   });
 }
 
-async function syncPublicCatalogSnapshot(env: Env): Promise<{ updatedTerms: string[]; indexUpdated: boolean }> {
+async function syncPublicCatalogSnapshot(env: Env): Promise<{ updatedTerms: string[]; indexUpdated: boolean; errors: string[] }> {
   const kv = env.YUANKE_SNAPSHOT;
-  if (!kv || typeof kv.put !== "function") return { updatedTerms: [], indexUpdated: false };
+  if (!kv || typeof kv.put !== "function") return { updatedTerms: [], indexUpdated: false, errors: [] };
 
   const rawIndex = await fetchPublicCatalogJson("lessonData_index.json");
-  const cleanIndex = catalogRows("index", rawIndex) as Array<{ year: string; semester: string | number; updated_at?: string }>;
+  const cleanIndex = catalogRows("index", rawIndex) as IndexRow[];
 
-  const prevUpdated = new Map<string, string>();
+  const prevByTerm = new Map<string, IndexRow>();
   let prevIndexText: string | null = null;
   try {
     const existing = await kv.get("catalog:index", "text");
@@ -300,25 +338,60 @@ async function syncPublicCatalogSnapshot(env: Env): Promise<{ updatedTerms: stri
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           if (item && typeof item.year === "string" && item.semester != null) {
-            prevUpdated.set(`${item.year}_${item.semester}`, String(item.updated_at ?? ""));
+            prevByTerm.set(`${item.year}_${item.semester}`, item as IndexRow);
           }
         }
       }
     }
   } catch { /* ignore corrupt existing index */ }
 
+  // Preserve previously recorded content revisions on older historical terms
+  for (const row of cleanIndex) {
+    const termId = `${row.year}_${row.semester}`;
+    const prev = prevByTerm.get(termId);
+    if (prev?.rev && !row.rev) row.rev = prev.rev;
+  }
+
+  // Always revalidate the latest 2 terms (catches same-day Course+ edits even when updated_at stays on the same date),
+  // isolating failures per term so one failing term never blocks the other or advertises an unwritten revision.
   const latestTwo = sortIndexDesc(cleanIndex).slice(0, 2);
   const updatedTerms: string[] = [];
+  const errors: string[] = [];
+
   for (const term of latestTwo) {
     const termId = `${term.year}_${term.semester}`;
-    const nextStamp = String(term.updated_at ?? "");
-    const existingTerm = prevUpdated.has(termId) ? await kv.get(`catalog:term:${termId}`, "text").catch(() => null) : null;
-    if (existingTerm && prevUpdated.get(termId) === nextStamp) continue;
-
-    const rawTerm = await fetchPublicCatalogJson(`lessonData_${termId}.json`);
-    const cleanTerm = catalogRows("term", rawTerm);
-    await kv.put(`catalog:term:${termId}`, JSON.stringify(cleanTerm));
-    updatedTerms.push(termId);
+    const prev = prevByTerm.get(termId);
+    try {
+      const rawTerm = await fetchPublicCatalogJson(`lessonData_${termId}.json`);
+      const cleanTerm = catalogRows("term", rawTerm);
+      const serialized = JSON.stringify(cleanTerm);
+      const rev = await shortContentHash(serialized);
+      const existingRevBody = prev?.rev === rev
+        ? await kv.get(`catalog:term:${termId}:rev:${rev}`, "text").catch(() => null)
+        : null;
+      const existingLatestBody = existingRevBody
+        ? await kv.get(`catalog:term:${termId}`, "text").catch(() => null)
+        : null;
+      if (!existingRevBody) {
+        await kv.put(`catalog:term:${termId}:rev:${rev}`, serialized);
+      }
+      if (!existingLatestBody || prev?.rev !== rev) {
+        await kv.put(`catalog:term:${termId}`, serialized);
+        updatedTerms.push(termId);
+      }
+      term.rev = rev;
+    } catch (err) {
+      // Keep previously published metadata for this failed term so clients never see a broken revision
+      if (prev) {
+        if (prev.updated_at !== undefined) term.updated_at = prev.updated_at;
+        else delete term.updated_at;
+        if (prev.rev !== undefined) term.rev = prev.rev;
+        else delete term.rev;
+      } else {
+        delete term.rev;
+      }
+      errors.push(`${termId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   const nextIndexText = JSON.stringify(cleanIndex);
@@ -326,7 +399,7 @@ async function syncPublicCatalogSnapshot(env: Env): Promise<{ updatedTerms: stri
   if (indexUpdated || updatedTerms.length > 0) {
     await kv.put("catalog:index", nextIndexText);
   }
-  return { updatedTerms, indexUpdated };
+  return { updatedTerms, indexUpdated, errors };
 }
 
 export default {
@@ -343,9 +416,14 @@ export default {
     return withCors(response, origin, isPublicCatalog);
   },
   async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
-    const task = syncPublicCatalogSnapshot(env).catch((err) => {
-      console.error("[catalog-cron] sync failed:", err instanceof Error ? err.message : String(err));
-    });
+    const task = (async () => {
+      const result = await syncPublicCatalogSnapshot(env);
+      if (result.errors.length > 0) {
+        const msg = `[catalog-cron] partial sync failure: ${result.errors.join("; ")}`;
+        console.error(msg);
+        throw new Error(msg);
+      }
+    })();
     if (typeof ctx?.waitUntil === "function") ctx.waitUntil(task);
     else await task;
   },

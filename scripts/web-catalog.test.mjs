@@ -170,7 +170,7 @@ test("远端正文不可用时，静态回退只记录随包版本，自定义�
     if (url.startsWith("https://custom.example/")) return Response.json([{ kch: "NEW" }]);
     return new Response("", { status: 503 });
   });
-  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-12-13");
+  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-09-06");
   assert.deepEqual(requests.splice(0), ["/api/catalog/index", "/api/catalog/term/" + term,
     "/catalog/index.json", "/catalog/" + term + ".json"]);
   setWebWorkerBaseUrl("https://custom.example/api/");
@@ -287,7 +287,7 @@ test("评分接口断开时按专业导入、空格查通识、加课查冲突�
     [30, "2026-2027_2", "2026-12-13", "2027-02-17"]);
   assert.deepEqual(requests, ["/catalog/index.json"]);
   const synced = await webApi.syncCatalogSemester(term);
-  assert.equal(synced.updatedAt, "2026-12-13");
+  assert.equal(synced.updatedAt, "2026-09-06");
   const rows = await (await staticFile("/catalog/" + term + ".json")).json();
   assert.equal(rows.length, 5694);
   assert.equal(synced.lessonCount, new Set(rows.map(row => row.jxb_id)).size);

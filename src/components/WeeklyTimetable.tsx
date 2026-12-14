@@ -42,7 +42,7 @@ import {
   type RemovedCourseSnapshot,
 } from "@/components/OverlapGuideInspector";
 import { cn } from "@/lib/utils";
-import { isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
+import { effectiveConflictsForClass, isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
 import type {
   CourseItem,
   OfferedClassView,
@@ -180,7 +180,16 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       onlyPicked,
       hoveredJxbId: hoveredCardJxbId,
     });
-    const shownCodes = new Set(gridBlocks.filter(block => !block.isAlternative).map(block => block.code));
+    // Derive pending/unplaced shelf membership from the unfocused placement state so clicking
+    // a 4+ slot course to preview never makes the amber shelf or header pill vanish mid-preview.
+    const flexibleEntries = onlyPicked
+      ? []
+      : schedule.entries.filter((entry) => {
+          const picked = entry.offeredClasses.find((c) => c.picked);
+          if (picked) return picked.lesson.timeSlots.length === 0;
+          const { patternCount } = countCourseTimePatterns(entry, schedule.groupName);
+          return patternCount === 0 || patternCount >= 4;
+        });
     const visibleDays = Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5));
     const dayItemsByDay = new Map<number, DayRenderItem[]>();
     const stacksById = new Map<string, ConflictStack>();
@@ -193,9 +202,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     }
     return {
       gridBlocks,
-      flexibleEntries: onlyPicked
-        ? []
-        : schedule.entries.filter(entry => !shownCodes.has(entry.code)),
+      flexibleEntries,
       visibleDays,
       dayItemsByDay,
       stacksById,
@@ -1310,6 +1317,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           <div className="sticky top-14 w-[320px] self-start view-enter">
             <CourseSlotInspector
               entry={activeEntry}
+              scheduleEntries={schedule.entries}
               hasJcourseKey={hasJcourseKey}
               loadingRatingCode={loadingRatingCode}
               focus={focus}
@@ -1395,6 +1403,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 <CourseSlotInspector
                   inSheet
                   entry={activeEntry}
+                  scheduleEntries={schedule.entries}
                   hasJcourseKey={hasJcourseKey}
                   loadingRatingCode={loadingRatingCode}
                   focus={focus}
@@ -1588,6 +1597,7 @@ function ConflictStackInspector({
 function CourseSlotInspector({
   inSheet = false,
   entry,
+  scheduleEntries,
   hasJcourseKey = false,
   loadingRatingCode = null,
   focus,
@@ -1607,6 +1617,7 @@ function CourseSlotInspector({
 }: {
   inSheet?: boolean;
   entry: ScheduleCourseEntry;
+  scheduleEntries: ScheduleCourseEntry[];
   hasJcourseKey?: boolean;
   loadingRatingCode?: string | null;
   focus: { candidateJxbId?: string };
@@ -1632,9 +1643,20 @@ function CourseSlotInspector({
   const listContainerRef = React.useRef<HTMLDivElement>(null);
   const highlighted = React.useRef<HTMLDivElement>(null);
 
+  // Enrich each offered class with live grid conflicts (picked + fixed own-major courses)
+  // so conflict badges and "隐藏冲突时段" stay 100% consistent with the weekly timetable.
+  const enrichedOffered = React.useMemo(() => {
+    return entry.offeredClasses.map((oc) => {
+      const liveConflicts = effectiveConflictsForClass(oc.lesson, scheduleEntries, groupName);
+      if (liveConflicts.length === 0) return oc;
+      const merged = [...new Set([...oc.conflictsWith, ...liveConflicts])];
+      return merged.length === oc.conflictsWith.length ? oc : { ...oc, conflictsWith: merged };
+    });
+  }, [entry.offeredClasses, scheduleEntries, groupName]);
+
   const focusedTarget = React.useMemo(
-    () => (focus.candidateJxbId ? entry.offeredClasses.find(c => c.lesson.jxbId === focus.candidateJxbId) ?? null : null),
-    [entry.offeredClasses, focus.candidateJxbId]
+    () => (focus.candidateJxbId ? enrichedOffered.find(c => c.lesson.jxbId === focus.candidateJxbId) ?? null : null),
+    [enrichedOffered, focus.candidateJxbId]
   );
   const focusedPattern = React.useMemo(
     () => (focusedTarget ? timePattern(focusedTarget) : null),
@@ -1669,7 +1691,7 @@ function CourseSlotInspector({
   }, [focus, showOtherGroups, onlyNonConflicting, inSheet]);
 
   const { majorOffered, otherOffered, hasGroupSplit } = React.useMemo(() => {
-    const filtered = [...entry.offeredClasses].filter(
+    const filtered = [...enrichedOffered].filter(
       (c) => !onlyNonConflicting || c.conflictsWith.length === 0 || c.picked
     );
     const sortFn = (a: OfferedClassView, b: OfferedClassView) => {
@@ -2060,7 +2082,7 @@ function OfferedClassCard({
           {oc.lesson.capacity > 0 && (
             <span className="inline-flex items-center gap-1 font-mono">
               <Users className="h-3 w-3" />
-              {oc.lesson.enrolledCount}/{oc.lesson.capacity}
+              {oc.lesson.enrolledCount > 0 ? `${oc.lesson.enrolledCount}/${oc.lesson.capacity}` : `容量 ${oc.lesson.capacity} 人`}
             </span>
           )}
         </div>

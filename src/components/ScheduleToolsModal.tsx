@@ -542,7 +542,9 @@ export function ScheduleToolsModal({
   const handleGeneratePlans = () => {
     if (!schedule) return;
     setError(null);
-    const res = generateAutoSchedules(schedule.entries, selectedCodes, prefs, 5);
+    const res = generateAutoSchedules(schedule.entries, selectedCodes, prefs, 5, 12000, {
+      groupName: schedule.groupName,
+    });
     setResult(res);
   };
 

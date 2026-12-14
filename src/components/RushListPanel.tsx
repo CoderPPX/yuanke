@@ -176,7 +176,7 @@ export function RushListPanel({
     const saved = Object.prototype.hasOwnProperty.call(rushState.classRanks, entry.code)
       ? rushState.classRanks[entry.code]
       : undefined;
-    return resolveRankedClasses(entry, saved);
+    return resolveRankedClasses(entry, saved, schedule.groupName);
   };
 
   const commitClassRanks = React.useCallback(

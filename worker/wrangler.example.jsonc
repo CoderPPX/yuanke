@@ -8,6 +8,9 @@
       "id": "YOUR_KV_NAMESPACE_ID"
     }
   ],
+  "triggers": {
+    "crons": ["0 */2 * * *"]
+  },
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",

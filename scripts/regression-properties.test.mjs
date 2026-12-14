@@ -1581,8 +1581,10 @@ test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动�
     assert.equal(matchesCatalogGroupQuery(target, q), true, `query "${q}" must match "${target}"`);
   }
   assert.equal(matchesCatalogGroupQuery("2025电子信息类", "25电院"), true);
+  assert.equal(matchesCatalogGroupQuery("2025电子信息类", "电院信息类"), true);
   assert.equal(matchesCatalogGroupQuery("2026经济管理试验班", "2026经管试验班"), true);
   assert.equal(matchesCatalogGroupQuery("2026经济管理试验班", "26安泰"), true);
+  assert.equal(matchesCatalogGroupQuery("2025机械与能源动力类(钱学森工程科学试点班)", "２５机动钱学森班"), true);
   assert.equal(matchesCatalogGroupQuery("2024机械动力类", "25机动钱学森班"), false);
 
   const rows = JSON.parse(fs.readFileSync(path.join(ROOT, "public/catalog/2026-2027_2.json"), "utf8"));
@@ -1687,4 +1689,104 @@ test("property: matchesCatalogGroupQuery matches SJTU shorthands like 25机动�
   assert.equal(meGrid.filter((b) => b.hasConflict).length, 0, "2025机械动力类 own-major grid must have 0 false conflicts");
   const meGridFocused = buildScheduleGridBlocks(meSchedule, "EE2906");
   assert.equal(meGridFocused.filter((b) => b.code === "EE2906").length, 4, "focusing EE2906 renders all 4 own-major lab slots");
+});
+
+test("property: auto-scheduler, rush-list defaults, inspector conflicts & multi-pattern hover respect own-major scoping (audit #1, #10, #11, #12)", async () => {
+  const { parseCatalogRows } = await import("../src/lib/catalogParser.ts");
+  const { effectiveConflictsForClass, lessonMatchesGroup } = await import("../src/lib/scheduleEngine.ts");
+  const { defaultRankedClasses } = await import("../src/lib/rushOrder.ts");
+
+  const rows = JSON.parse(fs.readFileSync(path.join(ROOT, "public/catalog/2026-2027_2.json"), "utf8"));
+  const allLessons = [...parseCatalogRows(rows, "2026-2027_2").values()];
+  const buildEntries = (groupName) => {
+    const codes = new Set(
+      rows
+        .filter((r) => String(r.jxbzc || "").split(/[;；]/).map((s) => s.trim()).includes(groupName))
+        .filter((r) => {
+          const nat = String(r.kcxzmc || "").trim();
+          return nat === "" || nat.includes("必修") || nat.includes("限选");
+        })
+        .map((r) => r.kch)
+    );
+    return [...codes].map((code) => {
+      const offered = allLessons.filter((l) => l.code === code);
+      return {
+        code,
+        courseName: offered[0]?.name ?? code,
+        credit: offered[0]?.credit ?? 0,
+        department: offered[0]?.department ?? "",
+        courseNature: offered[0]?.courseNature ?? "",
+        pickedJxbId: null,
+        allCachedCourses: [],
+        bestOfferedScore: null,
+        totalReviews: 0,
+        offeredClasses: offered.map((lesson) => ({
+          picked: false,
+          conflictsWith: [],
+          matchedCourse: null,
+          lesson,
+        })),
+      };
+    });
+  };
+
+  // #1 + #11: 2025生物科学(强基计划) — auto-scheduling BIO2206 MUST avoid fixed own-major courses and pick own-major section
+  const bioGroup = "2025生物科学(强基计划)";
+  const bioEntries = buildEntries(bioGroup);
+  const autoRes = generateAutoSchedules(
+    bioEntries,
+    new Set(["BIO2206"]),
+    { avoidEarly8: false, preferFreeHalfDay: false, preferHighScore: false, avoidLongStreak: false },
+    5,
+    12000,
+    { groupName: bioGroup }
+  );
+  assert.equal(autoRes.status, "found", "auto-scheduler must find a conflict-free own-major plan for BIO2206");
+  const chosenBio = autoRes.plans[0].picks.find((p) => p.code === "BIO2206");
+  assert.ok(chosenBio && lessonMatchesGroup(chosenBio.offered.lesson.jxbzc, bioGroup), "chosen BIO2206 must belong to own major");
+  assert.deepEqual(
+    effectiveConflictsForClass(chosenBio.offered.lesson, bioEntries, bioGroup),
+    [],
+    "chosen BIO2206 must have 0 effective conflicts against fixed own-major courses"
+  );
+  // Conversely, other-major BIO2206-02 collides with fixed own-major courses and MUST be flagged by effectiveConflictsForClass
+  const bioEntry = bioEntries.find((e) => e.code === "BIO2206");
+  const conflictingOther = bioEntry.offeredClasses.find((c) => !lessonMatchesGroup(c.lesson.jxbzc, bioGroup) && effectiveConflictsForClass(c.lesson, bioEntries, bioGroup).length > 0);
+  assert.ok(conflictingOther, "effectiveConflictsForClass must catch other-major BIO2206 colliding with unpicked fixed courses");
+
+  // #10: Rush list defaults for 2025钱学森班 ME2234 MUST prioritize own-major sections over other-college -01/-02/-03
+  const qianGroup = "2025机械与能源动力类(钱学森工程科学试点班)";
+  const qianEntries = buildEntries(qianGroup);
+  const me2234 = qianEntries.find((e) => e.code === "ME2234");
+  const rankedMe2234 = defaultRankedClasses(me2234, qianGroup);
+  assert.equal(rankedMe2234.length, 3);
+  assert.ok(
+    rankedMe2234.every((c) => lessonMatchesGroup(c.lesson.jxbzc, qianGroup)),
+    "all 3 default rush-list picks for ME2234 must be own-major sections"
+  );
+
+  // #12: Multi-pattern course (2025电子与计算机工程 MARX1205) hovering an other-major class MUST render a transient preview block
+  const eceGroup = "2025电子与计算机工程";
+  const eceEntries = buildEntries(eceGroup);
+  const marx1205 = eceEntries.find((e) => e.code === "MARX1205");
+  const otherMarx = marx1205.offeredClasses.find(
+    (c) => c.lesson.timeSlots.length > 0 && !lessonMatchesGroup(c.lesson.jxbzc, eceGroup)
+  );
+  assert.ok(otherMarx, "expected an other-major MARX1205 class");
+  const hoveredBlocks = buildScheduleGridBlocks(
+    {
+      watchlistId: "wl-ece-2026-2",
+      termId: "2026-2027_2",
+      termUpdatedAt: "2026-12-13",
+      groupName: eceGroup,
+      catalogSynced: true,
+      entries: eceEntries,
+    },
+    "MARX1205",
+    { hoveredJxbId: otherMarx.lesson.jxbId }
+  );
+  assert.ok(
+    hoveredBlocks.some((b) => b.code === "MARX1205" && b.candidateJxbId === otherMarx.lesson.jxbId),
+    "hovering an other-major section of a multi-pattern course must render a transient preview block"
+  );
 });

@@ -269,14 +269,13 @@ test("upstream 429 with empty JSON body preserves HTTP 429 and Retry-After inste
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
-test("scheduled cron syncs updated public Course+ terms to KV and skips unchanged terms", async t => {
+test("scheduled cron syncs revision-addressed Course+ terms, detects same-day edits, and isolates partial failures", async t => {
   const store = new Map();
   let updatedAt = "2026-12-13";
   let lessonCount = 1;
-  const calls = [];
+  let failTerm1 = false;
   t.mock.method(globalThis, "fetch", async (url) => {
     const href = String(url);
-    calls.push(href);
     if (href.endsWith("lessonData_index.json")) {
       return Response.json([
         { year: "2025-2026", semester: "2", updated_at: "2025-12-15", secret: "drop" },
@@ -290,6 +289,7 @@ test("scheduled cron syncs updated public Course+ terms to KV and skips unchange
       })));
     }
     if (href.endsWith("lessonData_2026-2027_1.json")) {
+      if (failTerm1) return new Response("upstream error", { status: 503 });
       return Response.json([{ kch: "ME1001", kcmc: "导论" }]);
     }
     return new Response("not found", { status: 404 });
@@ -305,21 +305,33 @@ test("scheduled cron syncs updated public Course+ terms to KV and skips unchange
   assert.ok(store.has("catalog:term:2026-2027_2"));
   assert.ok(store.has("catalog:term:2026-2027_1"));
   assert.equal(store.has("catalog:term:2025-2026_2"), false);
+  const idx1 = JSON.parse(store.get("catalog:index"));
+  const rev1 = idx1.find(r => r.year === "2026-2027" && String(r.semester) === "2").rev;
+  assert.ok(rev1 && /^[0-9a-f]{12}$/.test(rev1));
+  assert.ok(store.has(`catalog:term:2026-2027_2:rev:${rev1}`));
   assert.equal(JSON.parse(store.get("catalog:term:2026-2027_2"))[0].secret, undefined);
 
-  // Second run with unchanged updated_at fetches ONLY lessonData_index.json
-  calls.length = 0;
-  await worker.scheduled({}, env, {});
-  assert.deepEqual(calls, ["https://geek.sjtu.edu.cn/course-plus-data/lessonData_index.json"]);
+  // Serving by ?rev= returns immutable body with X-Catalog-Rev header
+  const revRes = await worker.fetch(new Request(`${base}catalog/term/2026-2027_2?rev=${rev1}`), env, { waitUntil() {} });
+  assert.equal(revRes.status, 200);
+  assert.equal(revRes.headers.get("x-catalog-rev"), rev1);
+  assert.match(revRes.headers.get("cache-control") ?? "", /immutable/);
 
-  // Third run after Course+ updates 2026-2027_2 re-fetches ONLY 2026-2027_2
-  updatedAt = "2026-12-15";
+  // Same-day Course+ edit (updated_at unchanged!) still produces a new rev and updates KV
   lessonCount = 2;
-  calls.length = 0;
   await worker.scheduled({}, env, {});
-  assert.deepEqual(calls, [
-    "https://geek.sjtu.edu.cn/course-plus-data/lessonData_index.json",
-    "https://geek.sjtu.edu.cn/course-plus-data/lessonData_2026-2027_2.json",
-  ]);
-  assert.equal(JSON.parse(store.get("catalog:term:2026-2027_2")).length, 2);
+  const idx2 = JSON.parse(store.get("catalog:index"));
+  const rev2 = idx2.find(r => r.year === "2026-2027" && String(r.semester) === "2").rev;
+  assert.notEqual(rev2, rev1);
+  assert.equal(JSON.parse(store.get(`catalog:term:2026-2027_2:rev:${rev2}`)).length, 2);
+
+  // Partial failure: _1 fails (503) while _2 gets a new edit -> _2 still publishes, _1 keeps prior rev, and scheduled rejects for monitoring
+  failTerm1 = true;
+  lessonCount = 3;
+  await assert.rejects(worker.scheduled({}, env, {}), /2026-2027_1/);
+  const idx3 = JSON.parse(store.get("catalog:index"));
+  const rev3 = idx3.find(r => r.year === "2026-2027" && String(r.semester) === "2").rev;
+  assert.notEqual(rev3, rev2);
+  assert.equal(JSON.parse(store.get(`catalog:term:2026-2027_2:rev:${rev3}`)).length, 3);
+  assert.ok(idx3.find(r => r.year === "2026-2027" && String(r.semester) === "1").rev);
 });

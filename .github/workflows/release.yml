@@ -108,4 +108,4 @@ jobs:
           RELEASE_ID: ${{ needs.publish-tauri.outputs.release-id }}
         run: |
           set -euo pipefail
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f draft=false -f make_latest=true > /dev/null
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true --jq '.draft == false' | grep -qx true

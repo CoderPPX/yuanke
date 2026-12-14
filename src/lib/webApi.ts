@@ -83,6 +83,7 @@ interface StoredCatalog {
   updatedAt?: string; // Fetch time in legacy records.
   fetchedAt?: string;
   installedUpdatedAt?: string;
+  installedRev?: string;
   rawRows?: Record<string, unknown>[];
   legacyPickIds?: Record<string, string>;
   scheduleParsingVersion?: number;
@@ -633,6 +634,7 @@ interface IndexTerm {
   semester: string;
   updated_at?: string;
   first_day?: string;
+  rev?: string;
 }
 
 const INDEX_KEY = LS_PREFIX + "catalog_index";
@@ -708,6 +710,19 @@ function shareCatalog<T>(pending: Map<string, CatalogRequest<T>>, key: string, f
   });
 }
 
+function mergeIndexRows(cachedRows: IndexTerm[], bundledRows: IndexTerm[]): IndexTerm[] {
+  const byId = new Map<string, IndexTerm>();
+  for (const r of cachedRows) byId.set(`${r.year}_${r.semester}`, r);
+  for (const b of bundledRows) {
+    const id = `${b.year}_${b.semester}`;
+    const prev = byId.get(id);
+    if (!prev || (b.updated_at && (!prev.updated_at || b.updated_at > prev.updated_at))) {
+      byId.set(id, b);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 const pendingIndexes = new Map<string, CatalogRequest<CatalogIndex>>();
 function catalogIndex(force: boolean, caller?: AbortSignal): Promise<CatalogIndex> {
   const remote = apiUrl("/api/catalog/index");
@@ -722,7 +737,17 @@ function catalogIndex(force: boolean, caller?: AbortSignal): Promise<CatalogInde
       index = await fetchIndex(firstStatic ? STATIC_INDEX : remote, signal);
     } catch (error) {
       signal.throwIfAborted();
-      if (cached) return { ...cached, offline: true };
+      if (cached) {
+        if (isDefault && !firstStatic) {
+          try {
+            const bundled = await fetchIndex(STATIC_INDEX, signal);
+            return { ...cached, rows: mergeIndexRows(cached.rows, bundled.rows), offline: true };
+          } catch {
+            signal.throwIfAborted();
+          }
+        }
+        return { ...cached, offline: true };
+      }
       if (!isDefault) throw error;
       index = await fetchIndex(firstStatic ? remote : STATIC_INDEX, signal);
     }
@@ -733,17 +758,29 @@ function catalogIndex(force: boolean, caller?: AbortSignal): Promise<CatalogInde
 }
 
 const pendingCatalogs = new Map<string, CatalogRequest<StoredCatalog>>();
+function termMeta(index: CatalogIndex | undefined, termId: string) {
+  return index?.rows.find(r => `${r.year}_${r.semester}` === termId);
+}
 function termVersion(index: CatalogIndex | undefined, termId: string) {
-  return index?.rows.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
+  return termMeta(index, termId)?.updated_at;
+}
+function termRev(index: CatalogIndex | undefined, termId: string) {
+  const rev = termMeta(index, termId)?.rev;
+  return typeof rev === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(rev) ? rev : undefined;
 }
 
-async function fetchCatalogBody(url: string, version: string | undefined, signal: AbortSignal) {
+async function fetchCatalogBody(
+  url: string,
+  version: string | undefined,
+  signal: AbortSignal,
+  rev?: string
+) {
   const rows = await fetchJson<Record<string, unknown>[]>(url, signal, "no-cache");
   if (!Array.isArray(rows) || !rows.length || !rows.every(row => row && typeof row === "object") ||
       !rows.some(row => String(row.kch ?? "").trim())) {
     throw new Error("暂时无法读取本学期的课程，请稍后再试。");
   }
-  return { rows, version };
+  return { rows, version, rev };
 }
 
 async function fetchTermBody(
@@ -755,22 +792,27 @@ async function fetchTermBody(
 ) {
   const term = encodeURIComponent(termId);
   const staticUrl = `/catalog/${term}.json`;
-  const remote = apiUrl(`/api/catalog/term/${term}`);
+  const remoteBase = apiUrl(`/api/catalog/term/${term}`);
   let published = termVersion(index, termId);
+  let publishedRev = termRev(index, termId);
   if (!force && index?.url === STATIC_INDEX) {
     if (published) {
       state.staticTried = true;
       try {
-        return await fetchCatalogBody(staticUrl, published, signal);
+        return await fetchCatalogBody(staticUrl, published, signal, publishedRev);
       } catch {
         // Historical terms may be listed without a bundled body.
       }
     }
     index = await catalogIndex(true, signal);
     published = termVersion(index, termId);
+    publishedRev = termRev(index, termId);
   }
-  const remoteVersion = index && index.url !== STATIC_INDEX && !index.offline ? published : undefined;
-  return fetchCatalogBody(remote, remoteVersion, signal);
+  const isRemoteLive = Boolean(index && index.url !== STATIC_INDEX && !index.offline);
+  const remoteVersion = isRemoteLive ? published : undefined;
+  const remoteRev = isRemoteLive ? publishedRev : undefined;
+  const remote = remoteRev ? `${remoteBase}?rev=${encodeURIComponent(remoteRev)}` : remoteBase;
+  return fetchCatalogBody(remote, remoteVersion, signal, remoteRev);
 }
 
 async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Promise<StoredCatalog> {
@@ -779,13 +821,19 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
   const index = await catalogIndex(force, signal).catch(() => undefined);
   signal.throwIfAborted();
   const published = termVersion(index, termId);
+  const publishedRev = termRev(index, termId);
   const installed = existing?.lessons.length ? existing.installedUpdatedAt ?? "" : "";
-  const newer = !!published && published > installed;
+  const installedRev = existing?.lessons.length ? existing.installedRev : undefined;
+  const newerDate = !!published && published > installed;
+  const newerSameDayRev = !!published && published === installed && !!publishedRev && publishedRev !== installedRev;
+  const newer = newerDate || newerSameDayRev;
   const older = !!published && published < installed;
   const refresh = !older && (newer || (force && index && !index.offline));
   if (existing && current && !refresh) return refreshCatalogMemory(termId);
 
-  let body = existing?.rawRows?.length ? { rows: existing.rawRows, version: existing.installedUpdatedAt } : undefined;
+  let body: { rows: Record<string, unknown>[]; version?: string; rev?: string } | undefined = existing?.rawRows?.length
+    ? { rows: existing.rawRows, version: existing.installedUpdatedAt, rev: existing.installedRev }
+    : undefined;
   if (!body || refresh) {
     const state = { staticTried: false };
     try {
@@ -799,7 +847,7 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
           const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX, signal);
           const version = termVersion(bundled, termId);
           if (!version) throw error;
-          body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version, signal);
+          body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version, signal, termRev(bundled, termId));
         } catch {
           signal.throwIfAborted();
           throw error;
@@ -808,7 +856,7 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
     }
   }
   signal.throwIfAborted();
-  const { rows, version } = body;
+  const { rows, version, rev } = body;
   const reparsed = rows === existing?.rawRows;
   const lessons = parseCatalogRows(rows, termId);
   const legacyPickIds = existing?.legacyPickIds ?? {};
@@ -829,11 +877,12 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
       if (match) legacyPickIds[old.jxbId] = match;
     }
   }
-  const catalog = {
+  const catalog: StoredCatalog = {
     termId, lessons: Array.from(lessons.values()), rawRows: rows, legacyPickIds,
     scheduleParsingVersion: SCHEDULE_PARSING_VERSION,
     fetchedAt: reparsed ? existing?.fetchedAt ?? existing?.updatedAt : nowIso(),
     installedUpdatedAt: version,
+    ...(rev ? { installedRev: rev } : {}),
   };
   const savedCatalog = await transact(STORE_CATALOG, "readwrite", tx => {
     const store = tx.objectStore(STORE_CATALOG);
@@ -881,6 +930,7 @@ async function refreshCatalogMemory(termId: string) {
 }
 
 const GROUP_ALIASES: ReadonlyArray<[string, string]> = [
+  ["电院信息", "电子信息"],
   ["机动", "机械"],
   ["电院", "电子信息"],
   ["船建", "船舶"],
@@ -2354,18 +2404,51 @@ export const webApi = {
       if (!targets.length || targets.some(([code, id]) => !id || !Object.prototype.hasOwnProperty.call(expected, code))
           || plan.codes.length !== Object.keys(expected).length) throw new Error("候选课程已变更，请重新排课。");
       const occupied: TimeSlot[] = [];
+      const fixedOccupied: TimeSlot[] = [];
+      const groupName = plan.groupName?.trim() || "";
+      const lessonsByCode = new Map<string, CatalogLesson[]>();
+      for (const l of catalog.lessons) {
+        const list = lessonsByCode.get(l.code) ?? [];
+        list.push(l);
+        lessonsByCode.set(l.code, list);
+      }
       for (const { code } of plan.codes) {
         const savedId = current[code];
         const old = lessons.get(catalog.legacyPickIds?.[savedId] ?? savedId);
         const previous = old?.code === code ? old.jxbId : null;
         if (expected[code] !== previous) throw new Error("已选班次有变化，请重新排课。");
         const target = picks[code] ?? previous;
-        if (!target) continue;
+        if (!target) {
+          // Non-participating unpicked course: if it has a single fixed time pattern (scoped to own major),
+          // reserve its slots so newly applied picks cannot collide with fixed courses on the grid.
+          const withSlots = (lessonsByCode.get(code) ?? []).filter((l) => l.timeSlots.length > 0);
+          if (withSlots.length > 0) {
+            const own = groupName
+              ? withSlots.filter((l) => l.jxbzc.split(/[;；]/).map((s) => s.trim()).includes(groupName))
+              : [];
+            const pool = own.length > 0 ? own : withSlots;
+            const patterns = new Set(
+              pool.map((l) =>
+                [...new Set(l.timeSlots.map((s) => `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|")
+              )
+            );
+            if (patterns.size === 1) fixedOccupied.push(...pool[0].timeSlots);
+          }
+          continue;
+        }
         const lesson = lessons.get(target);
         if (!lesson || lesson.code !== code) throw new Error("有班次已停开或换班，请重新排课。");
         if (!allowUnknown && !lesson.timeSlots.length) throw new Error("有班次的上课时间待定，请重新排课。");
         if (lessonConflictsWithSlots(lesson, occupied)) throw new Error("有班次的上课时间重叠，请重新排课。");
         occupied.push(...lesson.timeSlots);
+      }
+      if (fixedOccupied.length > 0) {
+        for (const [code, targetId] of targets) {
+          const lesson = lessons.get(targetId);
+          if (lesson && lesson.code === code && lessonConflictsWithSlots(lesson, fixedOccupied)) {
+            throw new Error("有班次与课表固定课程时间重叠，请重新排课。");
+          }
+        }
       }
       plan.picks[termId] = { ...current, ...picks };
     }, termId);

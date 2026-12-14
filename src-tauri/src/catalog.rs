@@ -392,7 +392,7 @@ impl LessonApi {
             location: location.into(),
             campus: self.xqmc.unwrap_or_default(),
             jxbzc: self.jxbzc.unwrap_or_default(),
-            course_nature: self.kcxzmc.unwrap_or_default(),
+            course_nature: self.kcxzmc.unwrap_or_default().trim().to_owned(),
             note: self.xkbz.unwrap_or_default(),
             enrolled_count: self.xkrs.unwrap_or_default(),
             capacity: self.jxbrs.unwrap_or_default(),

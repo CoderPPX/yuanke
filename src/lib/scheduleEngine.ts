@@ -20,7 +20,9 @@ export interface BuddySchedulePayload {
   slots: CompactSlot[];
 }
 
-export type AutoScheduleOptions = Partial<AutoSchedulePreferences>;
+export type AutoScheduleOptions = Partial<AutoSchedulePreferences> & {
+  groupName?: string | null;
+};
 
 export interface AutoSchedulePreferences {
   avoidEvening?: boolean;
@@ -222,13 +224,49 @@ export function timePattern(c: OfferedClassView) {
     `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|");
 }
 
-function lessonMatchesGroup(jxbzc: string, groupName: string): boolean {
+export function lessonMatchesGroup(jxbzc: string, groupName: string): boolean {
   const target = groupName.trim();
   if (!target || !jxbzc) return false;
   return jxbzc
     .split(/[;；]/)
     .map((s) => s.trim())
     .some((name) => name === target);
+}
+
+/**
+ * Compute all courses currently occupying the timetable (explicitly picked classes PLUS
+ * unpicked fixed single-pattern courses scoped to `groupName` when set) that conflict with `lesson`,
+ * excluding `lesson.code` itself. Keeps CourseSlotInspector & RushList 100% consistent with the grid.
+ */
+export function effectiveConflictsForClass(
+  lesson: CatalogLesson,
+  entries: ScheduleCourseEntry[],
+  groupName?: string | null
+): string[] {
+  if (!lesson.timeSlots.length) return [];
+  const targetGroup = groupName?.trim() || "";
+  const conflicts: string[] = [];
+  for (const entry of entries) {
+    if (entry.code === lesson.code) continue;
+    const picked = entry.offeredClasses.find((c) => c.picked);
+    if (picked) {
+      if (lessonConflictsWithSlots(lesson, picked.lesson.timeSlots)) {
+        conflicts.push(`${entry.code} ${picked.lesson.name || entry.courseName || ""}`.trim());
+      }
+      continue;
+    }
+    const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
+    if (!withSlots.length) continue;
+    const groupClasses = targetGroup
+      ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
+      : [];
+    const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+    const patterns = new Set(pool.map(timePattern));
+    if (patterns.size === 1 && lessonConflictsWithSlots(lesson, pool[0].lesson.timeSlots)) {
+      conflicts.push(`${entry.code} ${pool[0].lesson.name || entry.courseName || ""}`.trim());
+    }
+  }
+  return conflicts;
 }
 
 export function collectOccupiedSlots(entries: ScheduleCourseEntry[], groupName?: string): TimeSlot[] {
@@ -336,13 +374,14 @@ export function generateAutoSchedules(
 ): AutoScheduleResult {
   const avoidEvening = options.avoidEvening ?? prefs.avoidEvening;
   const excludeUnknown = options.excludeUnknownTime ?? prefs.excludeUnknownTime;
+  const targetGroup = (options.groupName ?? prefs.groupName ?? "").trim();
   // Use the same semester length for every candidate, including weeks 17–32.
   let weeks = 16;
   for (const entry of entries) for (const c of entry.offeredClasses) {
     for (const slot of c.lesson.timeSlots) weeks = Math.max(weeks, 32 - Math.clz32(slot.weekMask));
   }
   const label = (e: ScheduleCourseEntry) => `${e.courseName || e.offeredClasses[0]?.lesson.name || e.code}（${e.code}）`;
-  // Initialize L1-cache bitmask board with already-picked classes NOT in selectedCodes
+  // Initialize L1-cache bitmask board with already-picked classes AND unpicked fixed courses NOT in selectedCodes
   const kept: Array<{ entry: ScheduleCourseEntry; compiled: CompiledCandidate }> = [];
   const board = new Uint32Array(98);
   for (const e of entries) {
@@ -356,13 +395,29 @@ export function generateAutoSchedules(
       }
       kept.push({ entry: e, compiled: compileCandidate(picked) });
       addSlotsToBoard(board, picked.lesson.timeSlots);
+      continue;
+    }
+    const withSlots = e.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
+    if (withSlots.length > 0) {
+      const groupClasses = targetGroup
+        ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
+        : [];
+      const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+      const patterns = new Set(pool.map(timePattern));
+      if (patterns.size === 1) {
+        addSlotsToBoard(board, pool[0].lesson.timeSlots);
+      }
     }
   }
 
   const activeEntries = entries
     .filter((e) => selectedCodes.has(e.code) && e.offeredClasses.length > 0)
     .map((e) => {
-      const viable = e.offeredClasses.filter(
+      const groupClasses = targetGroup
+        ? e.offeredClasses.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
+        : [];
+      const candidatePool = groupClasses.length > 0 ? groupClasses : e.offeredClasses;
+      const viable = candidatePool.filter(
         (c) => !(excludeUnknown && !c.lesson.timeSlots.length) &&
           !(avoidEvening && c.lesson.timeSlots.some(s => s.endPeriod >= 11)) &&
           !lessonConflictsWithBoard(c.lesson, board)

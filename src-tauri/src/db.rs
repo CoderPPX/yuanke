@@ -160,8 +160,19 @@ pub struct CourseData {
     pub ai_summary: Option<AiSummaryRecord>,
 }
 
+fn normalize_fullwidth_ascii(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            '\u{3000}' => ' ',
+            _ => c,
+        })
+        .collect()
+}
+
 fn normalize_group_text(raw: &str) -> String {
-    raw.to_lowercase()
+    normalize_fullwidth_ascii(raw)
+        .to_lowercase()
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | '（' | '）' | '-' | '—' | '_' | '·' | '/'))
         .collect()
@@ -185,7 +196,7 @@ fn is_ordered_subsequence(needle: &str, haystack: &str) -> bool {
 }
 
 fn expand_group_query_token(tok: &str) -> String {
-    let mut s = tok.to_lowercase();
+    let mut s = normalize_fullwidth_ascii(tok).to_lowercase();
     let bytes = s.as_bytes();
     if bytes.len() >= 2
         && bytes[0] == b'2'
@@ -195,6 +206,7 @@ fn expand_group_query_token(tok: &str) -> String {
         s = format!("20{s}");
     }
     for (alias, target) in [
+        ("电院信息", "电子信息"),
         ("机动", "机械"),
         ("电院", "电子信息"),
         ("船建", "船舶"),
@@ -218,11 +230,12 @@ fn expand_group_query_token(tok: &str) -> String {
 }
 
 fn matches_group_query(group_name: &str, query: &str) -> bool {
-    let q = query.trim();
+    let q = normalize_fullwidth_ascii(query);
+    let q = q.trim();
     if q.is_empty() {
         return true;
     }
-    let lower_name = group_name.to_lowercase();
+    let lower_name = normalize_fullwidth_ascii(group_name).to_lowercase();
     let lower_q = q.to_lowercase();
     if lower_name.contains(&lower_q) {
         return true;
@@ -1032,12 +1045,19 @@ impl Db {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let codes = {
             let mut stmt = tx.prepare_cached(
-                "SELECT code,jxbzc FROM catalog_lessons WHERE term_id=?1
-                   AND (trim(course_nature)='' OR instr(course_nature, '必修')>0 OR (?2 AND instr(course_nature, '限选')>0))",
+                "SELECT code,jxbzc,course_nature FROM catalog_lessons WHERE term_id=?1",
             )?;
-            let mut rows = stmt.query(params![term_id, include_limited_elective])?;
+            let mut rows = stmt.query(params![term_id])?;
             let mut codes = BTreeSet::new();
             while let Some(row) = rows.next()? {
+                let nature: String = row.get(2)?;
+                let trimmed = nature.trim();
+                let eligible = trimmed.is_empty()
+                    || trimmed.contains("必修")
+                    || (include_limited_elective && trimmed.contains("限选"));
+                if !eligible {
+                    continue;
+                }
                 let composition: String = row.get(1)?;
                 if group_names(&composition).any(|name| name == group) {
                     codes.insert(row.get::<_, String>(0)?);
